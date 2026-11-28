@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <meta charset="utf-8">
+        <title>Frames</title>
+    </head>
+    <body>
+        <script>
+            // The frames tell us what they see.
+            let waiting = 2;
+            window.addEventListener("message", (event) => {
+                for (const result of event.data) {
+                    const elem = document.createElement("p");
+                    elem.textContent = result;
+                    document.body.appendChild(elem);
+                }
+                waiting -= 1;
+                if (waiting === 0) {
+                    console.log("frame results shown");
+                }
+            });
+
+            // A frame from another site, with rules of its own
+            const other = document.createElement("iframe");
+            other.src = `http://127.0.0.1:${location.port}/data/blocking/frame.html`;
+            document.body.appendChild(other);
+
+            // A frame without a URL, which is part of our site
+            const inline = document.createElement("iframe");
+            inline.srcdoc = `<script>
+                window.quteAdsBlocked = true;
+                parent.postMessage(
+                    ["inline frame constant: " + window.quteAdsBlocked], "*");
+            <\/script>`;
+            document.body.appendChild(inline);
+        </script>
+    </body>
+</html>

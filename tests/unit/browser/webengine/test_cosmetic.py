@@ -46,6 +46,11 @@ class FakeBlocker:
             return None
         return "setConstant(\"a\", \"{b}\");"
 
+    def scriptlet_calls(self, url):
+        if url.host() != "example.com":
+            return []
+        return [["setConstant", "a", "{b}"]]
+
     def generic_hide_selectors(self, *, classes, ids, exceptions):
         self.generic_calls.append((classes, ids, exceptions))
         return ["." + name for name in classes] + ["#" + name for name in ids]
@@ -152,3 +157,103 @@ def test_generic_selectors_limit(bridge, blocker):
     names = [f"c{i}" for i in range(cosmetic._MAX_NAMES + 10)]
     bridge.generic_selectors(json.dumps({"classes": names, "ids": []}))
     assert len(blocker.generic_calls[0][0]) == cosmetic._MAX_NAMES
+
+
+def _frame_url(what):
+    return QUrl(f"qute-adblock:frame/{braveadblock.FRAME_TOKEN}/{what}")
+
+
+def test_js_code_frame_url(qapp):
+    """Our script in frames knows where to get its rules from."""
+    code = cosmetic.js_code()
+    assert "FRAME_URL" not in code
+    assert f'"qute-adblock:frame/{braveadblock.FRAME_TOKEN}/"' in code
+
+
+def test_frame_scriptlets_code():
+    pytest.importorskip("qute_adblock")
+    code = cosmetic.frame_scriptlets_code()
+    url = f'"qute-adblock:frame/{braveadblock.FRAME_TOKEN}/scriptlets"'
+    assert f'request.open("GET", {url}, false);' in code
+    # The scriptlets with their helpers, and the ones which can be called
+    assert "function setConstant(" in code
+    assert "function safeSelf(" in code
+    names = code.split("const scriptlets = {")[1].split("}")[0].split(", ")
+    assert "setConstant" in names
+    assert "trustedSetConstant" in names
+    assert "safeSelf" not in names
+    # Nothing but scriptlets
+    assert "googletag" not in code
+
+
+def test_frame_scriptlets_code_none(monkeypatch):
+    cosmetic.frame_scriptlets_code.cache_clear()
+    monkeypatch.setattr(cosmetic, "qute_adblock", None)
+    try:
+        assert cosmetic.frame_scriptlets_code() is None
+    finally:
+        cosmetic.frame_scriptlets_code.cache_clear()
+
+
+def test_frame_response_scriptlets(blocker):
+    data = cosmetic.frame_response(
+        _frame_url("scriptlets"), QUrl("https://example.com"))
+    assert json.loads(data) == [["setConstant", "a", "{b}"]]
+
+    data = cosmetic.frame_response(_frame_url("scriptlets"), QUrl("null"))
+    assert json.loads(data) == []
+
+
+def test_frame_response_cosmetic(blocker):
+    data = cosmetic.frame_response(
+        _frame_url("cosmetic"), QUrl("https://example.com"))
+    assert json.loads(data) == {
+        "enabled": True,
+        "hide": [".ad"],
+        "procedural": [PROCEDURAL],
+        "generic": True,
+    }
+
+    data = cosmetic.frame_response(
+        _frame_url("cosmetic"), QUrl("https://example.org"))
+    assert json.loads(data) == {"enabled": False}
+
+
+def test_frame_response_generic(blocker):
+    query = "%7B%22classes%22%3A%5B%22a%20b%22%5D%2C%22ids%22%3A%5B%22c%22%5D%7D"
+    data = cosmetic.frame_response(
+        _frame_url(f"generic?{query}"), QUrl("https://example.com"))
+    assert json.loads(data) == {"selectors": [".a b", "#c"]}
+    assert blocker.generic_calls == [(["a b"], ["c"], {".kept"})]
+
+
+@pytest.mark.parametrize("origin, query", [
+    ("https://example.org", "%7B%22classes%22%3A%5B%22a%22%5D%7D"),
+    ("https://example.com", "nope"),
+    ("https://example.com", "%5B%5D"),
+    ("https://example.com", ""),
+])
+def test_frame_response_generic_nothing(blocker, origin, query):
+    data = cosmetic.frame_response(
+        _frame_url(f"generic?{query}"), QUrl(origin))
+    assert json.loads(data) == {"selectors": []}
+    assert not blocker.generic_calls
+
+
+@pytest.mark.parametrize("url", [
+    "qute-adblock:frame/wrong-token/scriptlets",
+    "qute-adblock:frame/",
+    "qute-adblock:some-redirect-key",
+    f"qute-adblock:frame/{braveadblock.FRAME_TOKEN}/unknown",
+    f"qute-adblock:frame/{braveadblock.FRAME_TOKEN}/",
+    f"https://example.com/frame/{braveadblock.FRAME_TOKEN}/scriptlets",
+])
+def test_frame_response_denied(blocker, url):
+    assert cosmetic.frame_response(
+        QUrl(url), QUrl("https://example.com")) is None
+
+
+def test_frame_response_no_blocker(monkeypatch):
+    monkeypatch.setattr(braveadblock, "ad_blocker", None)
+    assert cosmetic.frame_response(
+        _frame_url("scriptlets"), QUrl("https://example.com")) is None

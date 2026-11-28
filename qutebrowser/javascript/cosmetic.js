@@ -18,6 +18,10 @@
  *   do something else than hiding them (e.g. removing them). We look for
  *   their elements ourselves, again whenever the document changed.
  *
+ * The channel is only available to the main frame. In other frames, we get
+ * the same with requests to a URL only we know instead, which are answered
+ * based on the origin of the frame.
+ *
  * The channel is shared by all documents loaded in a tab, so when a document
  * gets replaced while it's waiting for an answer, the answer ends up at the
  * new document. Thus, every request carries a token of the document asking,
@@ -39,6 +43,11 @@ window._qutebrowser.cosmetic = (function() {
     // (ms), and how much longer than they took to run.
     const procedural_delay = 100;
     const procedural_backoff = 20;
+    // What frames request to get their rules, followed by what they want.
+    // Set by cosmetic.py.
+    const frame_url = "{{FRAME_URL}}";
+    // How many classes and IDs a frame asks about with a single request.
+    const frame_batch_size = 200;
 
     const token = `${Date.now()}-${Math.random()}`;
     // Set on elements matched by a procedural rule, so that our stylesheet
@@ -513,8 +522,45 @@ window._qutebrowser.cosmetic = (function() {
         }
     };
 
+    function ask_as_frame(what, query, callback) {
+        fetch(`${frame_url}${what}${query}`)
+            .then((response) => response.json())
+            .then((answer) => callback(JSON.stringify({...answer, token})))
+            .catch(() => {
+                // Hiding elements is disabled for the page.
+            });
+    }
+
+    // What the channel gives us in the main frame.
+    const frame_bridge = {
+        "rules": (_token, _url, callback) => {
+            ask_as_frame("cosmetic", "", callback);
+        },
+        "generic_selectors": (request, callback) => {
+            const {classes, ids} = JSON.parse(request);
+            const names = [
+                ...classes.map((name) => ["classes", name]),
+                ...ids.map((name) => ["ids", name]),
+            ];
+            for (let i = 0; i < names.length; i += frame_batch_size) {
+                const batch = {"classes": [], "ids": []};
+                const part = names.slice(i, i + frame_batch_size);
+                for (const [kind, name] of part) {
+                    batch[kind].push(name);
+                }
+                ask_as_frame(
+                    "generic",
+                    `?${encodeURIComponent(JSON.stringify(batch))}`,
+                    callback);
+            }
+        },
+    };
+
     // The transport is only available in the main frame.
-    if (window.qt && window.qt.webChannelTransport) {
+    if (window.top !== window) {
+        bridge = frame_bridge;
+        load_rules();
+    } else if (window.qt && window.qt.webChannelTransport) {
         // eslint-disable-next-line no-undef
         const web_channel = new QWebChannel(
             window.qt.webChannelTransport, (channel) => {

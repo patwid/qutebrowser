@@ -136,6 +136,7 @@
 |<<content.blocking.adblock.hide_elements,content.blocking.adblock.hide_elements>>|Hide page elements matched by the lists in `content.blocking.adblock.lists`.
 |<<content.blocking.adblock.lists,content.blocking.adblock.lists>>|List of URLs to ABP-style adblocking rulesets.
 |<<content.blocking.adblock.scriptlets,content.blocking.adblock.scriptlets>>|Run the scriptlets requested by the lists in `content.blocking.adblock.lists`.
+|<<content.blocking.adblock.trusted_lists,content.blocking.adblock.trusted_lists>>|The lists in `content.blocking.adblock.lists` which may use every scriptlet.
 |<<content.blocking.adblock.update_interval,content.blocking.adblock.update_interval>>|After how many days the lists in `content.blocking.adblock.lists` are downloaded again in the background.
 |<<content.blocking.enabled,content.blocking.enabled>>|Enable the ad blocker
 |<<content.blocking.whitelist,content.blocking.whitelist>>|A list of patterns that should always be loaded, despite being blocked by the ad blocker.
@@ -1799,7 +1800,8 @@ Default: +pass:[true]+
 [[content.blocking.adblock.hide_elements]]
 === content.blocking.adblock.hide_elements
 Hide page elements matched by the lists in `content.blocking.adblock.lists`.
-Apart from rules to block requests, those lists contain rules to hide elements of a page, such as ads which are part of the page itself, or the empty space a blocked ad leaves behind. Elements inside of frames are not hidden.
+Apart from rules to block requests, those lists contain rules to hide elements of a page, such as ads which are part of the page itself, or the empty space a blocked ad leaves behind.
+For a frame inside of a page, this needs to be turned on for both the page and the frame.
 
 This setting supports link:configuring{outfilesuffix}#patterns[URL patterns].
 
@@ -1846,7 +1848,8 @@ Default:
 [[content.blocking.adblock.scriptlets]]
 === content.blocking.adblock.scriptlets
 Run the scriptlets requested by the lists in `content.blocking.adblock.lists`.
-Scriptlets are pieces of JavaScript taken from uBlock Origin, which a rule can run on a page before the page's own scripts, e.g. to stop a page from detecting that its ads were blocked. Only uBlock Origin's own lists make much use of them. Scriptlets which could be used to do more than that (those uBlock Origin only allows in its own lists) are never run, and neither are any inside of frames.
+Scriptlets are pieces of JavaScript taken from uBlock Origin, which a rule can run on a page before the page's own scripts, e.g. to stop a page from detecting that its ads were blocked. Only uBlock Origin's own lists make much use of them. Scriptlets which could be used to do more than that are only run for the lists in `content.blocking.adblock.trusted_lists`.
+For a frame inside of a page, this needs to be turned on for both the page and the frame.
 
 This setting supports link:configuring{outfilesuffix}#patterns[URL patterns].
 
@@ -1854,14 +1857,31 @@ Type: <<types,Bool>>
 
 Default: +pass:[true]+
 
+[[content.blocking.adblock.trusted_lists]]
+=== content.blocking.adblock.trusted_lists
+The lists in `content.blocking.adblock.lists` which may use every scriptlet.
+Some of the scriptlets of uBlock Origin (those named `trusted-...`) can do about anything to a page, such as setting cookies, clicking elements or changing the responses it gets. Those are only run for rules of the lists given here, which need to be part of `content.blocking.adblock.lists` as well. By default, those are the lists of uBlock Origin, like in uBlock Origin.
+Only add lists whose authors you'd trust with what you do on any web page. Like for `content.blocking.adblock.lists`, a change takes effect with the next update of the lists.
+
+Type: <<types,List of Url>>
+
+Default: 
+
+- +pass:[https://ublockorigin.github.io/uAssetsCDN/filters/filters.min.txt]+
+- +pass:[https://ublockorigin.github.io/uAssetsCDN/filters/badware.min.txt]+
+- +pass:[https://ublockorigin.github.io/uAssetsCDN/filters/privacy.min.txt]+
+- +pass:[https://ublockorigin.github.io/uAssetsCDN/filters/quick-fixes.min.txt]+
+- +pass:[https://ublockorigin.github.io/uAssetsCDN/filters/unbreak.min.txt]+
+
 [[content.blocking.adblock.update_interval]]
 === content.blocking.adblock.update_interval
 After how many days the lists in `content.blocking.adblock.lists` are downloaded again in the background.
+Sites keep changing how they show ads and detect blockers, and the lists of uBlock Origin follow within hours.
 With 0, they are only updated via `:adblock-update`.
 
 Type: <<types,Int>>
 
-Default: +pass:[4]+
+Default: +pass:[1]+
 
 [[content.blocking.enabled]]
 === content.blocking.enabled

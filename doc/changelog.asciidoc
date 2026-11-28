@@ -121,7 +121,9 @@ Changed
   * The scriptlets of uBlock Origin (`##+js(...)` rules) are run on the pages
     they are for. This can be turned off via the new
     `content.blocking.adblock.scriptlets` setting. Scriptlets uBlock Origin
-    only allows in its own lists (`trusted-...`) are never run.
+    only allows in its own lists (`trusted-...`) are only run for the lists in
+    the new `content.blocking.adblock.trusted_lists` setting, which defaults
+    to the lists of uBlock Origin.
   * Tracking parameters are removed from URLs (`$removeparam` rules).
   * `$redirect` rules replace a request by a harmless resource of uBlock
     Origin (e.g. a script providing the API of an ad network without showing
@@ -139,6 +141,10 @@ Changed
 - When `content.blocking.adblock.lists` (or its default) changed, the lists are
   downloaded with the next automatic update, rather than only once the
   existing ones are due for an update.
+- Elements are hidden and scriptlets are run inside of frames too, based on
+  the rules for the site of the frame.
+- `content.blocking.adblock.update_interval` now defaults to 1 day instead of
+  4, as uBlock Origin's lists react to changes of sites within hours.
 
 Fixed
 ~~~~~

@@ -5,6 +5,7 @@
 """Functions related to the Brave adblocker."""
 
 import io
+import re
 import json
 import time
 import base64
@@ -45,6 +46,26 @@ REDIRECT_SCHEME = "qute-adblock"
 # How many redirects can be waiting to be requested. Usually, that happens
 # right away.
 _MAX_PENDING_REDIRECTS = 500
+# The first part of the path of URLs with REDIRECT_SCHEME which frames request
+# to get their rules, see browser/webengine/cosmetic.py. What follows is
+# FRAME_TOKEN, and what the frame wants.
+FRAME_PATH = "frame"
+# Only known to our own JavaScript, so that pages can't ask for their rules.
+FRAME_TOKEN = secrets.token_urlsafe(16)
+# The settings (apart from content.blocking.enabled) the page needs to have
+# turned on for its frames to get something.
+_FRAME_SETTINGS = {
+    "scriptlets": "content.blocking.adblock.scriptlets",
+    "cosmetic": "content.blocking.adblock.hide_elements",
+    "generic": "content.blocking.adblock.hide_elements",
+}
+
+# What the engine ends the JavaScript for a page with: The scriptlets (which
+# are functions defined before) being called, with strings as arguments.
+_SCRIPTLET_CALLS_RE = re.compile(
+    r"(?:try \{\n[^\n]*\n\} catch \( e \) \{ \}\n)+\s*\Z")
+_SCRIPTLET_CALL_RE = re.compile(
+    r"try \{\n([^\n(]+)\((.*)\)\n\} catch \( e \) \{ \}\n")
 
 # How long to wait after startup until outdated lists are updated, and how
 # often to check for outdated lists afterwards (in ms).
@@ -276,6 +297,30 @@ class BraveAdBlocker:
             return None
         return self._engine.url_cosmetic_resources(urlstr).injected_script or None
 
+    def scriptlet_calls(self, url: QUrl) -> list[list[str]]:
+        """Get the scriptlets to run on the page with the given URL.
+
+        This is what scriptlets() returns without the code of the scriptlets:
+        For each of them the name of its function, followed by its arguments.
+        """
+        code = self.scriptlets(url)
+        if code is None:
+            return []
+        tail = _SCRIPTLET_CALLS_RE.search(code)
+        if tail is None:
+            return []
+
+        calls = []
+        for name, args in _SCRIPTLET_CALL_RE.findall(tail.group()):
+            try:
+                parsed = json.loads(f"[{args}]")
+            except ValueError:
+                logger.debug("Unexpected scriptlet arguments: %s", args)
+                continue
+            if all(isinstance(arg, str) for arg in parsed):
+                calls.append([name, *parsed])
+        return calls
+
     def generic_hide_selectors(
         self, *, classes: list[str], ids: list[str], exceptions: set[str]
     ) -> list[str]:
@@ -336,8 +381,32 @@ class BraveAdBlocker:
             return None
         return self._pending_redirects.pop(url.path(), None)
 
+    def _filter_frame_request(self, info: interceptor.Request) -> None:
+        """Block the request of a frame for its rules if the page has them off.
+
+        What is turned on for the URL of the frame is checked when answering
+        the request. Here we know the page the frame is part of.
+        """
+        setting = _FRAME_SETTINGS.get(info.request_url.path().rpartition("/")[2])
+        page_url = info.first_party_url
+        if (
+            setting is None
+            or page_url is None
+            or not page_url.isValid()
+            or not config.get("content.blocking.enabled", url=page_url)
+            or not config.get(setting, url=page_url)
+        ):
+            info.block()
+
     def filter_request(self, info: interceptor.Request) -> None:
         """Block or redirect the given request, or strip tracking parameters."""
+        if (
+            info.request_url.scheme() == REDIRECT_SCHEME
+            and info.request_url.path().startswith(f"{FRAME_PATH}/")
+        ):
+            self._filter_frame_request(info)
+            return
+
         result = self._check(
             info.request_url, info.first_party_url, info.resource_type)
         if result is None:
@@ -425,18 +494,26 @@ class BraveAdBlocker:
             return False
         return age >= interval * 24 * 60 * 60 or self._cache_lists_changed()
 
-    def _configured_lists(self) -> list[str]:
-        """Get the URLs of the block lists to use."""
-        return [
+    def _configured_lists(self) -> dict[str, list[str]]:
+        """Get the URLs of the block lists to use, and which ones we trust."""
+        lists = [
             url.toString()
             for url in config.val.content.blocking.adblock.lists or []
         ]
+        trusted = {
+            url.toString()
+            for url in config.val.content.blocking.adblock.trusted_lists or []
+        }
+        return {
+            "lists": lists,
+            "trusted": sorted(trusted.intersection(lists)),
+        }
 
     def _cache_lists_changed(self) -> bool:
         """Check whether the cache was built from other lists than configured.
 
-        This is the case after changing the setting, but also when its default
-        changed with a new qutebrowser version.
+        This is the case after changing the settings, but also when their
+        default changed with a new qutebrowser version.
         """
         try:
             cached = json.loads(self._cache_lists_path.read_text(encoding="utf-8"))
@@ -477,14 +554,15 @@ class BraveAdBlocker:
         self._update_running = True
 
         filter_set = qute_adblock.FilterSet()
+        lists = self._configured_lists()
         dl = blockutils.BlocklistDownloads(config.val.content.blocking.adblock.lists)
-        dl.single_download_finished.connect(
-            functools.partial(self._on_download_finished, filter_set=filter_set)
+        dl.list_downloaded.connect(
+            functools.partial(self._on_download_finished, filter_set=filter_set,
+                              trusted=lists["trusted"])
         )
         dl.all_downloads_finished.connect(
             functools.partial(self._on_lists_downloaded, filter_set=filter_set,
-                              downloads=dl, lists=self._configured_lists(),
-                              quiet=quiet)
+                              downloads=dl, lists=lists, quiet=quiet)
         )
         dl.initiate()
         return dl
@@ -494,7 +572,7 @@ class BraveAdBlocker:
         done_count: int,
         filter_set: "qute_adblock.FilterSet",
         downloads: blockutils.BlocklistDownloads,
-        lists: list[str],
+        lists: dict[str, list[str]],
         quiet: bool,
     ) -> None:
         """Install block lists after files have been downloaded.
@@ -542,17 +620,24 @@ class BraveAdBlocker:
                         "Failed to remove adblock cache file: %s", e)
 
     def _on_download_finished(
-        self, fileobj: IO[bytes], filter_set: "qute_adblock.FilterSet"
+        self,
+        url: QUrl,
+        fileobj: IO[bytes],
+        filter_set: "qute_adblock.FilterSet",
+        trusted: list[str],
     ) -> None:
         """When a blocklist download finishes, add it to the given filter set.
 
         Arguments:
+            url: The URL of the list.
             fileobj: The finished download's contents.
+            trusted: The URLs of the lists which can use everything.
         """
         fileobj.seek(0)
         try:
             with io.TextIOWrapper(fileobj, encoding="utf-8") as text_io:
-                filter_set.add_filter_list(text_io.read())
+                filter_set.add_filter_list(
+                    text_io.read(), trusted=url.toString() in trusted)
         except UnicodeDecodeError:
             message.info("braveadblock: Block list is not valid utf-8")
 

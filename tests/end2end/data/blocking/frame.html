@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <meta charset="utf-8">
+        <!-- Doesn't keep us from getting the rules -->
+        <meta http-equiv="Content-Security-Policy"
+              content="default-src 'none'; script-src 'unsafe-inline'">
+        <title>Frame</title>
+        <script>
+            window.quteFrameAdsBlocked = true;
+            const results = [`frame constant: ${window.quteFrameAdsBlocked}`];
+        </script>
+    </head>
+    <body>
+        <p class="frame-ad">hidden: rule for the site of the frame</p>
+        <p class="site-specific-ad">kept: rule for the site of the page</p>
+        <p class="generic-ad">hidden: generic rule in frame</p>
+        <p class="frame-post">hidden: Sponsored in frame</p>
+        <p>kept: regular frame content</p>
+        <script>
+            function report(tries) {
+                const shown = Array.from(document.querySelectorAll("p"))
+                    .filter((elem) => getComputedStyle(elem).display !== "none")
+                    .map((elem) => `frame ${elem.textContent}`);
+                // Hiding takes a moment. Without it, we give up eventually.
+                if (tries > 0 && shown.some((text) => text.includes("hidden:"))) {
+                    setTimeout(() => report(tries - 1), 100);
+                } else {
+                    parent.postMessage([...results, ...shown], "*");
+                }
+            }
+            report(15);
+        </script>
+    </body>
+</html>
