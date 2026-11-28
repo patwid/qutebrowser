@@ -120,6 +120,8 @@ class BraveAdBlocker:
     Attributes:
         _has_basedir: Whether a custom --basedir is set.
         _cache_path: The path of the adblock engine cache file
+        _cache_lists_path: The path of the file with the lists the cache was
+                           built from.
         _engine: Brave ad-blocking engine.
         _cache_unusable: Whether the cache file exists, but can't be used.
         _update_running: Whether the block lists are being downloaded.
@@ -129,6 +131,7 @@ class BraveAdBlocker:
     def __init__(self, *, data_dir: pathlib.Path, has_basedir: bool = False) -> None:
         self._has_basedir = has_basedir
         self._cache_path = data_dir / "adblock-cache.dat"
+        self._cache_lists_path = data_dir / "adblock-cache-lists.json"
         self._cache_unusable = False
         self._update_running = False
         self._auto_update_timers: list[usertypes.Timer] = []
@@ -346,7 +349,30 @@ class BraveAdBlocker:
         except OSError:
             logger.exception("Failed to get the age of the adblock cache")
             return False
-        return age >= interval * 24 * 60 * 60
+        return age >= interval * 24 * 60 * 60 or self._cache_lists_changed()
+
+    def _configured_lists(self) -> list[str]:
+        """Get the URLs of the block lists to use."""
+        return [
+            url.toString()
+            for url in config.val.content.blocking.adblock.lists or []
+        ]
+
+    def _cache_lists_changed(self) -> bool:
+        """Check whether the cache was built from other lists than configured.
+
+        This is the case after changing the setting, but also when its default
+        changed with a new qutebrowser version.
+        """
+        try:
+            cached = json.loads(self._cache_lists_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            # A cache written before we started to keep track of its lists.
+            return True
+        except (OSError, ValueError):
+            logger.exception("Failed to read the lists of the adblock cache")
+            return False
+        return cached != self._configured_lists()
 
     def auto_update(self) -> None:
         """Update the block lists in the background if they are outdated."""
@@ -383,7 +409,8 @@ class BraveAdBlocker:
         )
         dl.all_downloads_finished.connect(
             functools.partial(self._on_lists_downloaded, filter_set=filter_set,
-                              downloads=dl, quiet=quiet)
+                              downloads=dl, lists=self._configured_lists(),
+                              quiet=quiet)
         )
         dl.initiate()
         return dl
@@ -393,6 +420,7 @@ class BraveAdBlocker:
         done_count: int,
         filter_set: "qute_adblock.FilterSet",
         downloads: blockutils.BlocklistDownloads,
+        lists: list[str],
         quiet: bool,
     ) -> None:
         """Install block lists after files have been downloaded.
@@ -415,6 +443,7 @@ class BraveAdBlocker:
         self._engine = self._new_engine(filter_set)
         try:
             self._cache_path.write_bytes(self._engine.serialize())
+            self._cache_lists_path.write_text(json.dumps(lists), encoding="utf-8")
         except OSError as e:
             # We still use the new filters, but only until the next start.
             message.error(f"Writing adblock filter data failed: {e}")
@@ -429,12 +458,14 @@ class BraveAdBlocker:
     def update_files(self) -> None:
         """Update files when the config changed."""
         if not config.val.content.blocking.adblock.lists:
-            try:
-                self._cache_path.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError as e:
-                logger.exception("Failed to remove adblock cache file: %s", e)
+            for path in [self._cache_path, self._cache_lists_path]:
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError as e:
+                    logger.exception(
+                        "Failed to remove adblock cache file: %s", e)
 
     def _on_download_finished(
         self, fileobj: IO[bytes], filter_set: "qute_adblock.FilterSet"

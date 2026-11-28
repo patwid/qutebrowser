@@ -7,6 +7,7 @@
 //! Only what qutebrowser's `components/braveadblock.py` needs is exposed. All
 //! objects are bound to the thread they were created on.
 
+mod directives;
 mod escapes;
 
 use std::collections::HashSet;
@@ -50,6 +51,7 @@ impl FilterSet {
     }
 
     /// Add the text of a filter list. Rules which can't be parsed are ignored.
+    /// `!#if` directives are evaluated the way uBlock Origin on Chromium would.
     ///
     /// The rules of a `trusted` list can use resources passed to
     /// `Engine.use_resources` with a non-zero `permission`.
@@ -59,6 +61,7 @@ impl FilterSet {
         if trusted {
             options.permissions = TRUSTED;
         }
+        let text = directives::apply(&text);
         self.inner
             .add_filter_list(escapes::protect(&text).into_owned(), options);
     }

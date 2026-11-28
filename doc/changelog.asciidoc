@@ -128,6 +128,14 @@ Changed
   * The cached filter data of the old engine can't be read. The block lists
     are downloaded again after the first start, or need an `:adblock-update`
     if `content.blocking.adblock.update_interval` is 0.
+- `content.blocking.adblock.lists` now defaults to the lists of uBlock Origin
+  in addition to EasyList and EasyPrivacy. EasyList leaves it to those to deal
+  with sites which detect blocked ads (and even allows their ad scripts), so
+  that ads remained on such sites. The `!#if` conditions used in those lists
+  are respected.
+- When `content.blocking.adblock.lists` (or its default) changed, the lists are
+  downloaded with the next automatic update, rather than only once the
+  existing ones are due for an update.
 
 Fixed
 ~~~~~

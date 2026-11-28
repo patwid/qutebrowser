@@ -646,6 +646,11 @@ content.blocking.enabled:
 
 content.blocking.adblock.lists:
   default:
+    - "https://ublockorigin.github.io/uAssetsCDN/filters/filters.min.txt"
+    - "https://ublockorigin.github.io/uAssetsCDN/filters/badware.min.txt"
+    - "https://ublockorigin.github.io/uAssetsCDN/filters/privacy.min.txt"
+    - "https://ublockorigin.github.io/uAssetsCDN/filters/quick-fixes.min.txt"
+    - "https://ublockorigin.github.io/uAssetsCDN/filters/unbreak.min.txt"
     - "https://easylist.to/easylist/easylist.txt"
     - "https://easylist.to/easylist/easyprivacy.txt"
   type:
@@ -655,8 +660,18 @@ content.blocking.adblock.lists:
   desc: |
     List of URLs to ABP-style adblocking rulesets.
 
-    Ads are blocked using Brave's Rust library, which requires the `adblock` Python
-    package to be installed.
+    Ads are blocked using Brave's Rust library, which requires the `qute_adblock`
+    Python package (part of qutebrowser's sources) to be installed.
+
+    The default are the lists of uBlock Origin, EasyList and EasyPrivacy, like in
+    uBlock Origin. EasyList alone leaves many ads in place, as it relies on
+    uBlock Origin's lists for sites which detect blocked ads. For sites in other
+    languages than English, consider adding the list for that language (e.g.
+    https://easylist.to/easylistgermany/easylistgermany.txt).
+
+    After changing this setting, the lists are downloaded with the next automatic
+    update (see `content.blocking.adblock.update_interval`), which happens at the
+    next start at the latest, or with `:adblock-update`.
 
     You can find an overview of available lists here:
     https://adblockplus.org/en/subscriptions - note that the special
