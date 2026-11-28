@@ -150,6 +150,59 @@ def test_scriptlets_other_page(quteproc, cosmetic_rules):
     assert 'constant: true' in quteproc.get_content()
 
 
+@pytest.fixture
+def trusted_rules(quteproc, server):
+    url = f'http://localhost:{server.port}/data/blocking/cosmetic-rules.txt'
+    quteproc.set_setting('content.blocking.adblock.trusted_lists', f"['{url}']")
+    quteproc.set_setting('content.blocking.adblock.lists', f"['{url}']")
+    quteproc.send_cmd(':adblock-update')
+    quteproc.wait_for(
+        message="braveadblock: Filters successfully read from 1 sources.")
+
+
+@needs_adblock_lib
+def test_scriptlets_trusted(quteproc, trusted_rules):
+    """A list we trust can use every scriptlet."""
+    quteproc.open_path('data/blocking/scriptlets.html')
+    quteproc.wait_for_js('scriptlet results shown')
+    content = quteproc.get_content()
+
+    assert 'constant: false' in content
+    assert 'trusted: changed' in content
+
+
+@needs_adblock_lib
+def test_frames(quteproc, cosmetic_rules):
+    """Frames get the rules for their site."""
+    quteproc.open_path('data/blocking/frames.html')
+    quteproc.wait_for_js('frame results shown')
+    content = quteproc.get_content()
+
+    assert 'frame constant: false' in content
+    assert 'inline frame constant: false' in content
+    assert 'hidden:' not in content
+    assert 'frame kept: rule for the site of the page' in content
+    assert 'frame kept: regular frame content' in content
+
+
+@needs_adblock_lib
+@pytest.mark.parametrize('setting, constant, hidden', [
+    ('content.blocking.adblock.scriptlets', True, True),
+    ('content.blocking.adblock.hide_elements', False, False),
+    ('content.blocking.enabled', True, False),
+])
+def test_frames_disabled(quteproc, cosmetic_rules, setting, constant, hidden):
+    """What's turned off for a page is turned off for its frames."""
+    quteproc.set_setting(setting, 'false')
+    quteproc.open_path('data/blocking/frames.html')
+    quteproc.wait_for_js('frame results shown')
+    content = quteproc.get_content()
+
+    assert f'frame constant: {str(constant).lower()}' in content
+    assert f'inline frame constant: {str(constant).lower()}' in content
+    assert ('frame hidden: generic rule in frame' in content) != hidden
+
+
 @needs_adblock_lib
 def test_redirect(quteproc, cosmetic_rules):
     """$redirect rules replace requests, unnoticed by the page."""

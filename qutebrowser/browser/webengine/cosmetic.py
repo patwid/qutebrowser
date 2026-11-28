@@ -10,12 +10,23 @@ CosmeticBridge connects the two via a QWebChannel, which is only exposed to
 our own (isolated) JavaScript world, not to the page.
 
 Scriptlets are different: They need to run in the world of the page, before
-its own scripts. Asking for them from inside the page would be too late, so
+its own scripts. Asking for them over the channel would be too late, so
 scriptlets_code() is used when a navigation starts instead.
+
+Neither works for frames inside a page: The channel is only available to the
+main frame, and scripts added when a frame starts to navigate don't apply to
+it anymore. Thus, the scripts in a frame ask for what applies to it with a
+request to a URL only they know (see frame_response()), which is answered
+based on the origin QtWebEngine tells us the request is coming from. For the
+scriptlets this is done synchronously, by frame_scriptlets_code().
 """
 
+import re
 import json
+import base64
 import functools
+import urllib.parse
+from typing import Any
 
 from qutebrowser.qt.core import pyqtSlot, QObject, QUrl, QFile, QIODevice
 from qutebrowser.qt.webchannel import QWebChannel
@@ -23,6 +34,11 @@ from qutebrowser.qt.webenginecore import QWebEnginePage, QWebEngineScript
 
 from qutebrowser.components import braveadblock
 from qutebrowser.utils import log, resources, javascript
+
+try:
+    import qute_adblock
+except ImportError:
+    qute_adblock = None  # type: ignore[assignment]
 
 # Limits for what we accept from a page, as class names and IDs are entirely
 # up to it.
@@ -45,6 +61,54 @@ const scriptletGlobals = {{}};
 """.lstrip()
 
 
+# Unlike the main frame, a frame doesn't know its scriptlets yet, so it comes
+# with all of them and asks which ones to run. It can't ask for their code
+# instead, as it would need eval() to run it, which pages can disallow.
+#
+# The functions are only compiled once they are called. The page can't have
+# tampered with anything yet, as this runs before its scripts.
+_FRAME_SCRIPTLETS_TEMPLATE = """
+(function() {{
+if (window.top === window) {{
+    return;
+}}
+let calls = null;
+try {{
+    const request = new XMLHttpRequest();
+    request.open("GET", {url}, false);
+    request.send();
+    calls = JSON.parse(request.responseText);
+}} catch (err) {{
+    // Disabled for the page, or the frame isn't allowed to do such requests.
+    return;
+}}
+if (!Array.isArray(calls) || !calls.length) {{
+    return;
+}}
+const scriptletGlobals = {{}};
+{code}
+const scriptlets = {{{names}}};
+for (const [name, ...args] of calls) {{
+    if (Object.hasOwn(scriptlets, name)) {{
+        try {{
+            scriptlets[name](...args);
+        }} catch (err) {{
+            // Like when they are called in the main frame.
+        }}
+    }}
+}}
+}})();
+""".lstrip()
+
+_FUNCTION_NAME_RE = re.compile(r"function\s+([A-Za-z_$][\w$]*)\s*\(")
+
+
+def _frame_url(what: str) -> str:
+    """Get the URL a frame requests to get something from frame_response()."""
+    return (f"{braveadblock.REDIRECT_SCHEME}:{braveadblock.FRAME_PATH}/"
+            f"{braveadblock.FRAME_TOKEN}/{what}")
+
+
 @functools.cache
 def js_code() -> str:
     """Get the JavaScript to inject into pages."""
@@ -59,8 +123,107 @@ def js_code() -> str:
     return javascript.wrap_global(
         'cosmetic',
         qwebchannel_code,
-        resources.read_file('javascript/cosmetic.js'),
+        resources.read_file('javascript/cosmetic.js').replace(
+            '"{{FRAME_URL}}"', json.dumps(_frame_url(""))),
     )
+
+
+@functools.cache
+def frame_scriptlets_code() -> str | None:
+    """Get the JavaScript running scriptlets in frames, for the world of pages.
+
+    Return:
+        None if we don't have any scriptlets.
+    """
+    scriptlets = None if qute_adblock is None else qute_adblock.scriptlets()
+    if scriptlets is None:
+        return None
+
+    sources = []
+    names = []
+    for resource in json.loads(scriptlets):
+        if "dependencies" not in resource:
+            # Not a scriptlet, but something requests are redirected to.
+            continue
+        source = base64.b64decode(resource["content"]).decode("utf-8")
+        sources.append(source)
+        if resource["kind"]["mime"] == "application/javascript":
+            # Something rules can use, rather than a helper function.
+            match = _FUNCTION_NAME_RE.match(source)
+            if match is not None:
+                names.append(match.group(1))
+
+    return _FRAME_SCRIPTLETS_TEMPLATE.format(
+        url=json.dumps(_frame_url("scriptlets")),
+        code="\n".join(sources),
+        names=", ".join(sorted(set(names))),
+    )
+
+
+def _frame_rules(blocker: braveadblock.BraveAdBlocker, url: QUrl) -> dict[str, Any]:
+    """Get what cosmetic.js in a frame gets instead of CosmeticBridge.rules()."""
+    found = blocker.cosmetic_resources(url)
+    if found is None:
+        return {'enabled': False}
+    return {
+        'enabled': True,
+        'hide': found.hide_selectors,
+        'procedural': found.procedural,
+        'generic': found.generic,
+    }
+
+
+def _frame_generic_selectors(
+    blocker: braveadblock.BraveAdBlocker, url: QUrl, query: str
+) -> dict[str, Any]:
+    """The same for CosmeticBridge.generic_selectors()."""
+    found = blocker.cosmetic_resources(url)
+    try:
+        data = json.loads(urllib.parse.unquote(query))
+    except ValueError:
+        data = None
+    if found is None or not isinstance(data, dict):
+        return {'selectors': []}
+    return {
+        'selectors': blocker.generic_hide_selectors(
+            classes=_names(data.get('classes')),
+            ids=_names(data.get('ids')),
+            exceptions=found.exceptions,
+        ),
+    }
+
+
+def frame_response(url: QUrl, initiator: QUrl) -> bytes | None:
+    """Answer the request of a frame for the rules applying to it, as JSON.
+
+    Args:
+        url: The URL which was requested.
+        initiator: The origin of the frame, according to QtWebEngine. A frame
+                   without a URL of its own (e.g. about:blank) has the one of
+                   the frame it was created by.
+
+    Return:
+        None for a request which didn't come from our JavaScript.
+    """
+    blocker = braveadblock.ad_blocker
+    prefix = _frame_url("")
+    requested = url.toString(QUrl.ComponentFormattingOption.FullyEncoded)
+    if blocker is None or not requested.startswith(prefix):
+        return None
+    what, _sep, query = requested.removeprefix(prefix).partition("?")
+
+    # Rules are per host, so the origin is all we need. If it's not one of a
+    # web page (e.g. "null" for a sandboxed frame), there are no rules.
+    answer: Any
+    if what == "scriptlets":
+        answer = blocker.scriptlet_calls(initiator)
+    elif what == "cosmetic":
+        answer = _frame_rules(blocker, initiator)
+    elif what == "generic":
+        answer = _frame_generic_selectors(blocker, initiator, query)
+    else:
+        return None
+    return json.dumps(answer).encode("utf-8")
 
 
 def scriptlets_code(url: QUrl) -> str | None:

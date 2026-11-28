@@ -688,8 +688,10 @@ content.blocking.adblock.hide_elements:
 
     Apart from rules to block requests, those lists contain rules to hide
     elements of a page, such as ads which are part of the page itself, or the
-    empty space a blocked ad leaves behind. Elements inside of frames are not
-    hidden.
+    empty space a blocked ad leaves behind.
+
+    For a frame inside of a page, this needs to be turned on for both the page
+    and the frame.
 
 content.blocking.adblock.scriptlets:
   default: true
@@ -702,17 +704,47 @@ content.blocking.adblock.scriptlets:
     can run on a page before the page's own scripts, e.g. to stop a page from
     detecting that its ads were blocked. Only uBlock Origin's own lists make
     much use of them. Scriptlets which could be used to do more than that
-    (those uBlock Origin only allows in its own lists) are never run, and
-    neither are any inside of frames.
+    are only run for the lists in `content.blocking.adblock.trusted_lists`.
+
+    For a frame inside of a page, this needs to be turned on for both the page
+    and the frame.
+
+content.blocking.adblock.trusted_lists:
+  default:
+    - "https://ublockorigin.github.io/uAssetsCDN/filters/filters.min.txt"
+    - "https://ublockorigin.github.io/uAssetsCDN/filters/badware.min.txt"
+    - "https://ublockorigin.github.io/uAssetsCDN/filters/privacy.min.txt"
+    - "https://ublockorigin.github.io/uAssetsCDN/filters/quick-fixes.min.txt"
+    - "https://ublockorigin.github.io/uAssetsCDN/filters/unbreak.min.txt"
+  type:
+    name: List
+    valtype: Url
+    none_ok: true
+  desc: >-
+    The lists in `content.blocking.adblock.lists` which may use every scriptlet.
+
+    Some of the scriptlets of uBlock Origin (those named `trusted-...`) can do
+    about anything to a page, such as setting cookies, clicking elements or
+    changing the responses it gets. Those are only run for rules of the lists
+    given here, which need to be part of `content.blocking.adblock.lists` as
+    well. By default, those are the lists of uBlock Origin, like in uBlock
+    Origin.
+
+    Only add lists whose authors you'd trust with what you do on any web page.
+    Like for `content.blocking.adblock.lists`, a change takes effect with the
+    next update of the lists.
 
 content.blocking.adblock.update_interval:
-  default: 4
+  default: 1
   type:
     name: Int
     minval: 0
   desc: >-
     After how many days the lists in `content.blocking.adblock.lists` are
     downloaded again in the background.
+
+    Sites keep changing how they show ads and detect blockers, and the lists
+    of uBlock Origin follow within hours.
 
     With 0, they are only updated via `:adblock-update`.
 

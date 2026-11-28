@@ -26,10 +26,14 @@ localhost##.post:has-text(Restyled):style(visibility: hidden !important)
 localhost##+js(set-constant, quteAdsBlocked, false)
 localhost##+js(abort-on-property-read, QuteBlockAdBlock)
 localhost##+js(no-setTimeout-if, /nag\d+/)
-localhost##+js(trusted-set-constant, quteTrusted, changed)
+localhost##+js(trusted-set-constant, quteTrusted, json:"changed")
 ! For test_removeparam
 $removeparam=qute_tracking
 ! For redirect.html
 /data/blocking/redirected.js$script,redirect=googletagservices_gpt.js
 /data/blocking/redirected.json$xhr,redirect=noop.json
 /data/blocking/blocked.js$script
+! For frames.html
+127.0.0.1##.frame-ad
+127.0.0.1##.frame-post:has-text(Sponsored)
+127.0.0.1##+js(set-constant, quteFrameAdsBlocked, false)

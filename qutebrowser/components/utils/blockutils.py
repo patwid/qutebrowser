@@ -30,6 +30,9 @@ class BlocklistDownloads(QObject):
         single_download_finished:
             A signal that is emitted when a single download has finished. The
             listening slot is provided with the download object.
+        list_downloaded:
+            The same, but with the URL the download is for as well. For a
+            file in a local directory, this is the URL of the directory.
         all_downloads_finished:
             A signal that is emitted when all downloads have finished. The
             first argument is the number of items downloaded.
@@ -46,6 +49,7 @@ class BlocklistDownloads(QObject):
     """
 
     single_download_finished = pyqtSignal(object)  # arg: the file object
+    list_downloaded = pyqtSignal(QUrl, object)  # args: URL, the file object
     all_downloads_finished = pyqtSignal(int)  # arg: download count
 
     def __init__(self, urls: list[QUrl], parent: QObject | None = None) -> None:
@@ -94,21 +98,22 @@ class BlocklistDownloads(QObject):
             if os.path.isdir(filename):
                 for entry in os.scandir(filename):
                     if entry.is_file():
-                        self._import_local(entry.path)
+                        self._import_local(entry.path, url)
             else:
-                self._import_local(filename)
+                self._import_local(filename, url)
         else:
             download = downloads.download_temp(url)
             self._in_progress.append(download)
             download.finished.connect(
-                functools.partial(self._on_download_finished, download)
+                functools.partial(self._on_download_finished, download, url)
             )
 
-    def _import_local(self, filename: str) -> None:
+    def _import_local(self, filename: str, url: QUrl) -> None:
         """Pretend that a local file was downloaded from the internet.
 
         Args:
             filename: path to a local file to import.
+            url: The URL from the list of URLs this file is for.
         """
         try:
             fileobj = open(filename, "rb")  # pylint: disable=consider-using-with
@@ -120,13 +125,16 @@ class BlocklistDownloads(QObject):
             return
         download = FakeDownload(fileobj)
         self._in_progress.append(download)
-        self._on_download_finished(download)
+        self._on_download_finished(download, url)
 
-    def _on_download_finished(self, download: downloads.TempDownload) -> None:
+    def _on_download_finished(
+        self, download: downloads.TempDownload, url: QUrl
+    ) -> None:
         """Check if all downloads are finished and if so, trigger callback.
 
         Arguments:
             download: The finished download.
+            url: The URL it is for.
         """
         self._in_progress.remove(download)
         if download.successful:
@@ -134,6 +142,9 @@ class BlocklistDownloads(QObject):
             try:
                 # Call the user-provided callback
                 self.single_download_finished.emit(download.fileobj)
+                if not download.fileobj.closed:
+                    # ... by what handled the signal above
+                    self.list_downloaded.emit(url, download.fileobj)
             finally:
                 download.fileobj.close()
         else:

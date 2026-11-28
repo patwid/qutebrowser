@@ -938,7 +938,12 @@ class _WebEngineScripts(QObject):
         self._init_stylesheet()
 
         self._cosmetic_bridge.install(self._widget.page())
-        self._inject_js('cosmetic', cosmetic.js_code())
+        self._inject_js('cosmetic', cosmetic.js_code(), subframes=True)
+        frame_scriptlets = cosmetic.frame_scriptlets_code()
+        if frame_scriptlets is not None:
+            self._inject_js('frame-scriptlets', frame_scriptlets,
+                            world=QWebEngineScript.ScriptWorldId.MainWorld,
+                            subframes=True)
 
         self._inject_site_specific_quirks()
 

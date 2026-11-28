@@ -549,6 +549,43 @@ class TestFilterRequest:
     def test_take_redirect_unknown(self, ad_blocker, url):
         assert ad_blocker.take_redirect(QUrl(url)) is None
 
+    @pytest.mark.parametrize("what, setting", [
+        ("scriptlets", "scriptlets"),
+        ("cosmetic", "hide_elements"),
+        ("generic", "hide_elements"),
+    ])
+    def test_frame_request(self, ad_blocker, config_stub, what, setting):
+        """Frames only get their rules if the page has them turned on."""
+        url = (f"qute-adblock:{braveadblock.FRAME_PATH}/"
+               f"{braveadblock.FRAME_TOKEN}/{what}?x")
+        request = FakeRequest(url)
+        ad_blocker.filter_request(request)
+        assert not request.is_blocked
+
+        config_stub.set_str(f"content.blocking.adblock.{setting}", "false",
+                            pattern=urlmatch.UrlPattern("*://example.com/*"))
+        request = FakeRequest(url)
+        ad_blocker.filter_request(request)
+        assert request.is_blocked
+
+        request = FakeRequest(url, first_party_url="https://example.org/")
+        ad_blocker.filter_request(request)
+        assert not request.is_blocked
+
+    @pytest.mark.parametrize("kwargs", [
+        {"path": "frame/x/unknown"},
+        {"first_party_url": ""},
+        {"enabled": False},
+    ])
+    def test_frame_request_denied(self, ad_blocker, config_stub, kwargs):
+        config_stub.val.content.blocking.enabled = kwargs.get("enabled", True)
+        request = FakeRequest(
+            "qute-adblock:" + kwargs.get("path", "frame/x/scriptlets"),
+            first_party_url=kwargs.get(
+                "first_party_url", "https://example.com/"))
+        ad_blocker.filter_request(request)
+        assert request.is_blocked
+
     def test_redirected_request_untouched(self, ad_blocker):
         """The request we redirected to isn't filtered again."""
         request = FakeRequest("qute-adblock:ads.example")
@@ -872,11 +909,54 @@ class TestCosmetic:
         assert 'setConstant("adsBlocked", "false")' in code
         assert r'preventSetTimeout("/nag\\d+/")' in code
 
-    def test_scriptlets_trusted(self, ad_blocker):
-        """Scriptlets needing a trusted list are not available."""
+    def test_scriptlets_untrusted(self, ad_blocker):
+        """Scriptlets needing a trusted list are not available by default."""
         code = ad_blocker.scriptlets(QUrl("https://example.com/page"))
         assert "trustedSetCookie(" not in code
         assert '"consent"' not in code
+
+    def test_scriptlets_trusted(self, ad_blocker, config_stub):
+        lists = [
+            url.toString()
+            for url in config_stub.val.content.blocking.adblock.lists]
+        config_stub.val.content.blocking.adblock.trusted_lists = [
+            "https://example.org/other-list.txt", *lists]
+        ad_blocker.adblock_update(quiet=True)
+
+        code = ad_blocker.scriptlets(QUrl("https://example.com/page"))
+        assert 'trustedSetCookie("consent", "yes")' in code
+
+    def test_trusted_lists_changed(self, ad_blocker, config_stub):
+        """Trusting a list is a reason to get the lists again."""
+        assert not ad_blocker._cache_lists_changed()
+
+        # Not one of our lists, so nothing changed
+        config_stub.val.content.blocking.adblock.trusted_lists = [
+            "https://example.org/other-list.txt"]
+        assert not ad_blocker._cache_lists_changed()
+
+        config_stub.val.content.blocking.adblock.trusted_lists = [
+            url.toString()
+            for url in config_stub.val.content.blocking.adblock.lists]
+        assert ad_blocker._cache_lists_changed()
+
+    def test_scriptlet_calls(self, ad_blocker):
+        calls = ad_blocker.scriptlet_calls(QUrl("https://example.com/page"))
+        assert sorted(calls) == [
+            ["preventSetTimeout", r"/nag\d+/"],
+            ["setConstant", "adsBlocked", "false"],
+        ]
+
+    @pytest.mark.parametrize("url", [
+        "https://example.net/", "https://example.org/", "null", ""])
+    def test_no_scriptlet_calls(self, ad_blocker, url):
+        assert ad_blocker.scriptlet_calls(QUrl(url)) == []
+
+    def test_scriptlet_calls_unexpected(self, ad_blocker, monkeypatch):
+        """If the engine changes what it gives us, we run nothing."""
+        monkeypatch.setattr(
+            ad_blocker, "scriptlets", lambda _url: "function f() {}\nf(1);\n")
+        assert ad_blocker.scriptlet_calls(QUrl("https://example.com/")) == []
 
     @pytest.mark.parametrize("url", [
         "https://example.net/",  # no rules

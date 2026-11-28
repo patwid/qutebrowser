@@ -2,7 +2,10 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Serving what `$redirect` rules of the adblock lists replace requests with.
+"""Serving what the adblocker needs to hand to pages over a URL of its own.
+
+Mainly, that's what `$redirect` rules of the adblock lists replace requests
+with:
 
 Instead of blocking e.g. the script of an ad network, such a rule has it
 replaced by one which defines the same API without doing anything, so that the
@@ -12,14 +15,18 @@ Chromium refuses to redirect a request to a data: URL, so the request
 interceptor redirects to a URL with a scheme of our own instead, which is
 handled here. See BraveAdBlocker.take_redirect() for what makes sure pages
 can't use those URLs on their own.
+
+Apart from that, our JavaScript running in frames gets the rules for them
+this way, see cosmetic.frame_response().
 """
 
-from qutebrowser.qt.core import QBuffer, QIODevice, QByteArray
+from qutebrowser.qt.core import QBuffer, QIODevice, QByteArray, QUrl
 from qutebrowser.qt.webenginecore import (QWebEngineUrlSchemeHandler,
                                           QWebEngineUrlRequestJob,
                                           QWebEngineUrlScheme,
                                           QWebEngineProfile)
 
+from qutebrowser.browser.webengine import cosmetic
 from qutebrowser.components import braveadblock
 from qutebrowser.utils import log
 
@@ -39,7 +46,13 @@ class AdblockRedirectHandler(QWebEngineUrlSchemeHandler):
         blocker = braveadblock.ad_blocker
         resource = None
         if blocker is not None and job.requestMethod() == b'GET':
-            resource = blocker.take_redirect(job.requestUrl())
+            url = job.requestUrl()
+            resource = blocker.take_redirect(url)
+            if resource is None:
+                # QUrl("null") for an opaque origin
+                rules = cosmetic.frame_response(url, QUrl(job.initiator()))
+                if rules is not None:
+                    resource = ('application/json', rules)
 
         if resource is None:
             log.network.debug(

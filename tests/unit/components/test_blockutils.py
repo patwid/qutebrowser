@@ -65,3 +65,24 @@ def test_blocklist_dl(qtbot, pretend_blocklists):
         assert blocker.args == [total_expected]
 
     assert num_single_dl_called == total_expected
+
+
+def test_blocklist_dl_urls(qtbot, pretend_blocklists):
+    """We get told which URL a list was downloaded for."""
+    urls, directory = pretend_blocklists
+    directory_url = QUrl.fromLocalFile(str(directory))
+    seen = []
+
+    def on_list_downloaded(url: QUrl, fileobj: IO[bytes]) -> None:
+        seen.append((url, fileobj.read().decode("utf-8")))
+
+    dl = blockutils.BlocklistDownloads([QUrl(urls[0]), directory_url])
+    dl.list_downloaded.connect(on_list_downloaded)
+    with qtbot.wait_signal(dl.all_downloads_finished):
+        dl.initiate()
+
+    assert seen[0][0] == QUrl(urls[0])
+    assert all(text for _url, text in seen)
+    # For the files of a directory, it's the one of the directory.
+    assert len(seen) == 11
+    assert {url for url, _text in seen[1:]} == {directory_url}
