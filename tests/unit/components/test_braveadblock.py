@@ -643,6 +643,52 @@ class TestAutoUpdate:
         ad_blocker.auto_update()
         assert ad_blocker._cache_path.stat().st_mtime == mtime
 
+    def test_startup(self, ad_blocker):
+        """When starting, we update lists which aren't outdated yet."""
+        ad_blocker.adblock_update(quiet=True)
+        mtime = self._set_cache_age(ad_blocker, days=0.5)
+
+        ad_blocker.auto_update(startup=True)
+        assert ad_blocker._cache_path.stat().st_mtime > mtime
+
+    def test_startup_recently_updated(self, ad_blocker):
+        """... unless we just did so, e.g. when restarting."""
+        ad_blocker.adblock_update(quiet=True)
+        mtime = self._set_cache_age(ad_blocker, days=0.02)
+
+        ad_blocker.auto_update(startup=True)
+        assert ad_blocker._cache_path.stat().st_mtime == mtime
+
+    def test_startup_timer(self, ad_blocker, qtbot, monkeypatch):
+        """Only the timer running once after starting updates that early."""
+        monkeypatch.setattr(braveadblock, "_AUTO_UPDATE_STARTUP_DELAY", 0)
+        ad_blocker.adblock_update(quiet=True)
+        mtime = self._set_cache_age(ad_blocker, days=0.5)
+
+        # What the other timer does
+        ad_blocker.auto_update()
+        assert ad_blocker._cache_path.stat().st_mtime == mtime
+
+        ad_blocker.start_auto_update()
+        startup_timer, _regular_timer = ad_blocker._auto_update_timers
+        qtbot.wait_until(
+            lambda: ad_blocker._cache_path.stat().st_mtime > mtime)
+        assert not startup_timer.isActive()
+
+    @pytest.mark.parametrize("reason", ["interval", "disabled", "basedir"])
+    def test_startup_not_updating(self, ad_blocker, config_stub, reason):
+        ad_blocker.adblock_update(quiet=True)
+        mtime = self._set_cache_age(ad_blocker, days=0.5)
+        if reason == "interval":
+            config_stub.val.content.blocking.adblock.update_interval = 0
+        elif reason == "disabled":
+            config_stub.val.content.blocking.enabled = False
+        elif reason == "basedir":
+            ad_blocker._has_basedir = True
+
+        ad_blocker.auto_update(startup=True)
+        assert ad_blocker._cache_path.stat().st_mtime == mtime
+
     def test_outdated(self, ad_blocker):
         ad_blocker.adblock_update(quiet=True)
         mtime = self._set_cache_age(ad_blocker, days=5)

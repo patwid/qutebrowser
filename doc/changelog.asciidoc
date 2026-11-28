@@ -144,7 +144,9 @@ Changed
 - Elements are hidden and scriptlets are run inside of frames too, based on
   the rules for the site of the frame.
 - `content.blocking.adblock.update_interval` now defaults to 1 day instead of
-  4, as uBlock Origin's lists react to changes of sites within hours.
+  4, as uBlock Origin's lists react to changes of sites within hours. For the
+  same reason, the lists are also updated whenever qutebrowser is started,
+  unless they are less than an hour old.
 
 Fixed
 ~~~~~
