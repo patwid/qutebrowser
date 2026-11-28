@@ -7,6 +7,9 @@
 import io
 import json
 import time
+import base64
+import binascii
+import secrets
 import logging
 import pathlib
 import functools
@@ -35,6 +38,13 @@ except ImportError:
 
 logger = logging.getLogger("network")
 ad_blocker: Optional["BraveAdBlocker"] = None
+
+# The scheme of the URLs requests are redirected to by $redirect rules, see
+# BraveAdBlocker.take_redirect().
+REDIRECT_SCHEME = "qute-adblock"
+# How many redirects can be waiting to be requested. Usually, that happens
+# right away.
+_MAX_PENDING_REDIRECTS = 500
 
 # How long to wait after startup until outdated lists are updated, and how
 # often to check for outdated lists afterwards (in ms).
@@ -125,6 +135,8 @@ class BraveAdBlocker:
         _engine: Brave ad-blocking engine.
         _cache_unusable: Whether the cache file exists, but can't be used.
         _update_running: Whether the block lists are being downloaded.
+        _pending_redirects: The resources of redirected requests which
+                            weren't requested yet, by the key in their URL.
         _auto_update_timers: The timers triggering automatic updates.
     """
 
@@ -134,6 +146,7 @@ class BraveAdBlocker:
         self._cache_lists_path = data_dir / "adblock-cache-lists.json"
         self._cache_unusable = False
         self._update_running = False
+        self._pending_redirects: dict[str, tuple[str, bytes]] = {}
         self._auto_update_timers: list[usertypes.Timer] = []
         self._engine = self._new_engine(qute_adblock.FilterSet())
 
@@ -165,6 +178,10 @@ class BraveAdBlocker:
             first_party_url = None
 
         qtutils.ensure_valid(request_url)
+
+        if request_url.scheme() == REDIRECT_SCHEME:
+            # What we redirected a request to
+            return None
 
         if not config.get("content.blocking.enabled", url=first_party_url):
             # Do nothing if adblocking is disabled for this site.
@@ -269,14 +286,71 @@ class BraveAdBlocker:
         """
         return self._engine.hidden_class_id_selectors(classes, ids, exceptions)
 
+    def _redirect(self, info: interceptor.Request, data_url: str) -> bool:
+        """Answer the given request with a resource of ours.
+
+        Args:
+            data_url: The resource like we get it from the engine.
+
+        Return:
+            Whether that was possible.
+        """
+        if info.resource_type == ResourceType.main_frame:
+            # Would end up as the page shown.
+            return False
+
+        header, _sep, encoded = data_url.partition(";base64,")
+        if not header.startswith("data:"):
+            return False
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except binascii.Error:
+            return False
+
+        key = secrets.token_urlsafe(16)
+        try:
+            info.redirect(QUrl(f"{REDIRECT_SCHEME}:{key}"))
+        except interceptor.RedirectException as e:
+            # e.g. a POST request
+            logger.debug("Redirecting failed: %s", e)
+            return False
+
+        while len(self._pending_redirects) >= _MAX_PENDING_REDIRECTS:
+            # The oldest one
+            del self._pending_redirects[next(iter(self._pending_redirects))]
+        self._pending_redirects[key] = (header.removeprefix("data:"), data)
+        return True
+
+    def take_redirect(self, url: QUrl) -> tuple[str, bytes] | None:
+        """Get the MIME type and data to answer a redirected request with.
+
+        The URL a request is redirected to only works for a single request.
+        Otherwise, pages could request our resources on their own once they
+        learned such a URL (which they can, e.g. via the "url" of the response
+        fetch() gives them), in order to find out about the adblocker.
+
+        Return:
+            None if the URL is not (or not anymore) one of a redirect.
+        """
+        if url.scheme() != REDIRECT_SCHEME:
+            return None
+        return self._pending_redirects.pop(url.path(), None)
+
     def filter_request(self, info: interceptor.Request) -> None:
-        """Block the given request, or strip tracking parameters off its URL."""
+        """Block or redirect the given request, or strip tracking parameters."""
         result = self._check(
             info.request_url, info.first_party_url, info.resource_type)
         if result is None:
             return
 
         if result.blocked:
+            if result.redirect is not None and self._redirect(
+                    info, result.redirect):
+                logger.debug(
+                    "Request to %s replaced by ad blocker.",
+                    info.request_url.toDisplayString(),
+                )
+                return
             logger.debug(
                 "Request to %s blocked by ad blocker.",
                 info.request_url.toDisplayString(),

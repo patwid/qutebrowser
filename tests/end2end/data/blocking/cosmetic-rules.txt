@@ -29,3 +29,7 @@ localhost##+js(no-setTimeout-if, /nag\d+/)
 localhost##+js(trusted-set-constant, quteTrusted, changed)
 ! For test_removeparam
 $removeparam=qute_tracking
+! For redirect.html
+/data/blocking/redirected.js$script,redirect=googletagservices_gpt.js
+/data/blocking/redirected.json$xhr,redirect=noop.json
+/data/blocking/blocked.js$script

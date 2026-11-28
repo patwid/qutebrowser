@@ -123,6 +123,9 @@ Changed
     `content.blocking.adblock.scriptlets` setting. Scriptlets uBlock Origin
     only allows in its own lists (`trusted-...`) are never run.
   * Tracking parameters are removed from URLs (`$removeparam` rules).
+  * `$redirect` rules replace a request by a harmless resource of uBlock
+    Origin (e.g. a script providing the API of an ad network without showing
+    ads) instead of just blocking it, which pages can detect.
   * Requests not coming from a web page (e.g. those of a local file) are
     subject to blocking too.
   * The cached filter data of the old engine can't be read. The block lists

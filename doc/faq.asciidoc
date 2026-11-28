@@ -105,7 +105,8 @@ the https://github.com/gorhill/uBlock/wiki/Resources-Library[scriptlets] of
 uBlock Origin (`##+js(...)`). The latter two are mostly used by
 https://github.com/uBlockOrigin/uAssets[uBlock Origin's own lists], which are
 part of the default lists. Rules replacing a request by a harmless
-resource (`$redirect`) block it instead, and rules changing the response
+resource (`$redirect`, e.g. a script providing the API of an ad network
+without showing ads) are supported as well. Rules changing the response
 (`$csp`, `$replace`, HTML filtering) are ignored.
 
 How can I get No-Script-like behavior?::
