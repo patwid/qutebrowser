@@ -13,6 +13,19 @@
         <div class="excepted-ad">kept: generic rule with exception</div>
         <div data-kind="attribute-ad">hidden: generic attribute rule</div>
         <div class="restyled">restyled: style rule</div>
+        <div class="wrap"><span class="inner-ad">hidden: :has() rule</span></div>
+        <div class="wrap"><span>kept: :has() rule without a match</span></div>
+        <div class="post"><span>hidden: Sponsored post</span></div>
+        <div class="post"><span>kept: regular post</span></div>
+        <div class="card"><div><span class="badge">hidden: upward rule</span></div></div>
+        <div class="overlay">hidden: removed element</div>
+        <div class="banner" style="position: fixed">hidden: matches-css rule</div>
+        <div class="banner">kept: matches-css rule without a match</div>
+        <div class="xpath-ad"><b>hidden: xpath rule</b> kept: next to xpath rule</div>
+        <div class="path-ad">hidden: matches-path rule</div>
+        <div class="other-path-ad">kept: matches-path rule for another page</div>
+        <div class="locked blurred clickable" onclick="void 0">kept: class and attribute removed</div>
+        <div class="post procedural-restyled">restyled: Restyled post</div>
         <script>
             function add_late_ad() {
                 const elem = document.createElement("div");
@@ -20,6 +33,14 @@
                 elem.textContent = "hidden: added later";
                 document.body.appendChild(elem);
                 console.log("late ad added");
+            }
+
+            function add_late_post() {
+                const elem = document.createElement("div");
+                elem.className = "late-post";
+                elem.textContent = "hidden: Promoted post added later";
+                document.body.appendChild(elem);
+                console.log("late post added");
             }
         </script>
     </body>

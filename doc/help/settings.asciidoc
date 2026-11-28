@@ -135,6 +135,7 @@
 |<<content.autoplay,content.autoplay>>|Automatically start playing `<video>` elements.
 |<<content.blocking.adblock.hide_elements,content.blocking.adblock.hide_elements>>|Hide page elements matched by the lists in `content.blocking.adblock.lists`.
 |<<content.blocking.adblock.lists,content.blocking.adblock.lists>>|List of URLs to ABP-style adblocking rulesets.
+|<<content.blocking.adblock.scriptlets,content.blocking.adblock.scriptlets>>|Run the scriptlets requested by the lists in `content.blocking.adblock.lists`.
 |<<content.blocking.adblock.update_interval,content.blocking.adblock.update_interval>>|After how many days the lists in `content.blocking.adblock.lists` are downloaded again in the background.
 |<<content.blocking.enabled,content.blocking.enabled>>|Enable the ad blocker
 |<<content.blocking.whitelist,content.blocking.whitelist>>|A list of patterns that should always be loaded, despite being blocked by the ad blocker.
@@ -1826,6 +1827,17 @@ Default:
 
 - +pass:[https://easylist.to/easylist/easylist.txt]+
 - +pass:[https://easylist.to/easylist/easyprivacy.txt]+
+
+[[content.blocking.adblock.scriptlets]]
+=== content.blocking.adblock.scriptlets
+Run the scriptlets requested by the lists in `content.blocking.adblock.lists`.
+Scriptlets are pieces of JavaScript taken from uBlock Origin, which a rule can run on a page before the page's own scripts, e.g. to stop a page from detecting that its ads were blocked. Only uBlock Origin's own lists make much use of them. Scriptlets which could be used to do more than that (those uBlock Origin only allows in its own lists) are never run, and neither are any inside of frames.
+
+This setting supports link:configuring{outfilesuffix}#patterns[URL patterns].
+
+Type: <<types,Bool>>
+
+Default: +pass:[true]+
 
 [[content.blocking.adblock.update_interval]]
 === content.blocking.adblock.update_interval

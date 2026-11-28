@@ -95,7 +95,11 @@ The following software and libraries are required to run qutebrowser:
 
 The following libraries are optional:
 
-* https://pypi.org/project/adblock/[adblock] (for improved adblocking using ABP syntax)
+* `qute_adblock` for adblocking: Python bindings for
+  https://github.com/brave/adblock-rust[Brave's adblock engine], bundled with
+  the scriptlets of https://github.com/gorhill/uBlock[uBlock Origin]. They are
+  part of this repository (`rust/qute-adblock`, needing Rust and Node.js to
+  build) and built by the Nix flake.
 * https://pygments.org/[pygments] for syntax highlighting when using
   `:view-source --pygments`.
 * https://asciidoc.org/[asciidoc] to generate the documentation for the `:help`

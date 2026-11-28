@@ -5,15 +5,13 @@
 """Functions related to the Brave adblocker."""
 
 import io
+import json
 import time
 import logging
 import pathlib
 import functools
 import dataclasses
-import contextlib
-import subprocess
-from typing import Optional, IO
-from collections.abc import Iterator
+from typing import Any, Optional, IO
 
 from qutebrowser.qt.core import QUrl
 
@@ -31,9 +29,9 @@ from qutebrowser.utils import version  # FIXME: Move needed parts into api names
 from qutebrowser.utils import usertypes
 
 try:
-    import adblock
+    import qute_adblock
 except ImportError:
-    adblock = None  # type: ignore[assignment]
+    qute_adblock = None  # type: ignore[assignment]
 
 logger = logging.getLogger("network")
 ad_blocker: Optional["BraveAdBlocker"] = None
@@ -46,16 +44,17 @@ _AUTO_UPDATE_CHECK_INTERVAL = 24 * 60 * 60 * 1000
 
 def _possibly_show_missing_dependency_warning() -> None:
     """Show a warning if the optional adblock dependency is not usable."""
-    adblock_info = version.MODULE_INFO["adblock"]
+    adblock_info = version.MODULE_INFO["qute_adblock"]
 
     if adblock_info.is_outdated():
         message.warning(
-            f"Installed version {adblock_info.get_version()} of the 'adblock' "
-            f"dependency is too old. Minimum supported is {adblock_info.min_version}."
+            f"Installed version {adblock_info.get_version()} of the "
+            "'qute_adblock' dependency is too old. Minimum supported is "
+            f"{adblock_info.min_version}."
         )
     elif not adblock_info.is_installed():
         message.warning(
-            "The 'adblock' dependency is not installed, ads are not blocked."
+            "The 'qute_adblock' dependency is not installed, ads are not blocked."
         )
 
 
@@ -98,46 +97,20 @@ class CosmeticResources:
 
     Attributes:
         hide_selectors: CSS selectors of elements to hide.
-        style_selectors: CSS declarations to apply, by selector.
+        procedural: Rules which need more than CSS: Those picking elements in
+                    ways CSS can't (e.g. by their text), and those doing
+                    something else than hiding them. Each is a dict with a
+                    "selector" (a list of {"type": ..., "arg": ...} steps to
+                    get the elements) and optionally an "action" (also with
+                    "type" and "arg").
         exceptions: Selectors which must not be hidden on the page.
         generic: Whether rules which aren't specific to the page apply too.
     """
 
     hide_selectors: list[str]
-    style_selectors: dict[str, list[str]]
+    procedural: list[dict[str, Any]]
     exceptions: set[str]
     generic: bool
-
-
-class DeserializationError(Exception):
-
-    """Custom exception for adblock.DeserializationErrors.
-
-    See _map_exception below for details.
-    """
-
-
-@contextlib.contextmanager
-def _map_exceptions() -> Iterator[None]:
-    """Handle exception API differences in adblock 0.5.0.
-
-    adblock < 0.5.0 will raise a ValueError with a string describing the
-    exception class for all exceptions. With adblock 0.5.0+, it raises proper
-    exception classes.
-
-    This context manager unifies the two (only for DeserializationError so far).
-    """
-    adblock_deserialization_error = getattr(
-        adblock, "DeserializationError", ValueError)
-
-    try:
-        yield
-    except adblock_deserialization_error as e:
-        if isinstance(e, ValueError) and str(e) != "DeserializationError":
-            # All Rust exceptions get turned into a ValueError by
-            # python-adblock
-            raise
-        raise DeserializationError(str(e))
 
 
 class BraveAdBlocker:
@@ -148,6 +121,7 @@ class BraveAdBlocker:
         _has_basedir: Whether a custom --basedir is set.
         _cache_path: The path of the adblock engine cache file
         _engine: Brave ad-blocking engine.
+        _cache_unusable: Whether the cache file exists, but can't be used.
         _update_running: Whether the block lists are being downloaded.
         _auto_update_timers: The timers triggering automatic updates.
     """
@@ -155,26 +129,70 @@ class BraveAdBlocker:
     def __init__(self, *, data_dir: pathlib.Path, has_basedir: bool = False) -> None:
         self._has_basedir = has_basedir
         self._cache_path = data_dir / "adblock-cache.dat"
+        self._cache_unusable = False
         self._update_running = False
         self._auto_update_timers: list[usertypes.Timer] = []
+        self._engine = self._new_engine(qute_adblock.FilterSet())
+
+    def _new_engine(
+        self, filter_set: "qute_adblock.FilterSet"
+    ) -> "qute_adblock.Engine":
+        """Get an engine for the given filters, knowing the scriptlets."""
+        engine = qute_adblock.Engine(filter_set)
+        scriptlets = qute_adblock.scriptlets()
+        if scriptlets is None:
+            logger.debug("qute_adblock was built without scriptlets")
+        else:
+            engine.use_resources(scriptlets)
+        return engine
+
+    def _check(
+        self,
+        request_url: QUrl,
+        first_party_url: QUrl | None,
+        resource_type: interceptor.ResourceType | None,
+    ) -> Optional["qute_adblock.BlockerResult"]:
+        """Ask the engine about the given request.
+
+        Return:
+            None if the request is to be left alone no matter what the lists
+            say about it.
+        """
+        if first_party_url is not None and not first_party_url.isValid():
+            first_party_url = None
+
+        qtutils.ensure_valid(request_url)
+
+        if not config.get("content.blocking.enabled", url=first_party_url):
+            # Do nothing if adblocking is disabled for this site.
+            return None
+
         try:
-            self._engine = adblock.Engine(adblock.FilterSet())
-        except AttributeError:
-            # this should never happen - let's get some infos if it does
-            logger.debug(f"adblock module: {adblock}")
-            dist = version.distribution()
-            if (dist is not None and
-                    dist.parsed == version.Distribution.arch and
-                    hasattr(adblock, "__file__")):
-                proc = subprocess.run(
-                    ['pacman', '-Qo', adblock.__file__],
-                    capture_output=True,
-                    text=True,
-                    check=False,
+            result = self._engine.check_network_request(
+                request_url.toString(),
+                "" if first_party_url is None else first_party_url.toString(),
+                _resource_type_to_string(resource_type),
+            )
+        except ValueError as e:
+            logger.debug(
+                "Not checking %s: %s", request_url.toDisplayString(), e)
+            return None
+
+        if not result.blocked and result.rewritten_url is None:
+            if result.exception is not None:
+                logger.debug(
+                    "Excepting %s from being blocked",
+                    request_url.toDisplayString(),
                 )
-                logger.debug(proc.stdout)
-                logger.debug(proc.stderr)
-            raise
+            return result
+
+        if blockutils.is_whitelisted_url(request_url):
+            logger.debug(
+                "Request to %s is whitelisted, thus left alone",
+                request_url.toDisplayString(),
+            )
+            return None
+        return result
 
     def _is_blocked(
         self,
@@ -183,52 +201,24 @@ class BraveAdBlocker:
         resource_type: interceptor.ResourceType | None = None,
     ) -> bool:
         """Check whether the given request is blocked."""
-        if (
-            first_party_url is None
-            or not first_party_url.isValid()
-            or first_party_url.scheme() == "file"
+        result = self._check(request_url, first_party_url, resource_type)
+        return result is not None and result.blocked
+
+    def _cosmetic_url(self, url: QUrl, setting: str) -> str | None:
+        """Get the URL to ask the engine about the cosmetic rules of a page.
+
+        Return:
+            None if the given setting (or blocking as a whole) is turned off
+            for the page, or if it's not a web page.
+        """
+        if not url.isValid() or url.scheme() not in ["http", "https"]:
+            return None
+        if not (
+            config.get("content.blocking.enabled", url=url)
+            and config.get(setting, url=url)
         ):
-            # FIXME: It seems that when `first_party_url` is None, every URL
-            # I try is blocked. This may have been a result of me incorrectly
-            # using the upstream library, or an upstream bug. For now we don't
-            # block any request with `first_party_url=None`.
-            return False
-
-        qtutils.ensure_valid(request_url)
-
-        if not config.get("content.blocking.enabled", url=first_party_url):
-            # Do nothing if adblocking is disabled for this site.
-            return False
-
-        result = self._engine.check_network_urls(
-            request_url.toString(),
-            first_party_url.toString(),
-            _resource_type_to_string(resource_type),
-        )
-
-        if not result.matched:
-            return False
-        elif result.exception is not None and not result.important:
-            # Exception is not `None` when the blocker matched on an exception
-            # rule. Effectively this means that there was a match, but the
-            # request should not be blocked.
-            #
-            # An `important` match means that exceptions should not apply and
-            # no further checking is necessary--the request should be blocked.
-            logger.debug(
-                "Excepting %s from being blocked by %s because of %s",
-                request_url.toDisplayString(),
-                result.filter,
-                result.exception,
-            )
-            return False
-        elif blockutils.is_whitelisted_url(request_url):
-            logger.debug(
-                "Request to %s is whitelisted, thus not blocked",
-                request_url.toDisplayString(),
-            )
-            return False
-        return True
+            return None
+        return url.toString()
 
     def cosmetic_resources(self, url: QUrl) -> CosmeticResources | None:
         """Get the cosmetic rules for the page with the given URL.
@@ -236,24 +226,35 @@ class BraveAdBlocker:
         Return:
             None if elements shouldn't be hidden on the page at all.
         """
-        if not url.isValid() or url.scheme() not in ["http", "https"]:
-            return None
-        if not (
-            config.get("content.blocking.enabled", url=url)
-            and config.get("content.blocking.adblock.hide_elements", url=url)
-        ):
+        urlstr = self._cosmetic_url(url, "content.blocking.adblock.hide_elements")
+        if urlstr is None:
             return None
 
-        resources = self._engine.url_cosmetic_resources(url.toString())
+        resources = self._engine.url_cosmetic_resources(urlstr)
         return CosmeticResources(
             hide_selectors=sorted(resources.hide_selectors),
-            style_selectors={
-                selector: list(declarations)
-                for selector, declarations in resources.style_selectors.items()
-            },
+            procedural=[
+                json.loads(rule) for rule in sorted(resources.procedural_actions)
+            ],
             exceptions=set(resources.exceptions),
             generic=not resources.generichide,
         )
+
+    def scriptlets(self, url: QUrl) -> str | None:
+        """Get the JavaScript the lists want to run on the page with the given URL.
+
+        This is code from uBlock Origin ("scriptlets") which rules can call
+        with arguments of their choice, e.g. to defuse an anti-adblock script.
+        It needs to run in the world of the page, before the page's own
+        scripts.
+
+        Return:
+            None if there is nothing to run.
+        """
+        urlstr = self._cosmetic_url(url, "content.blocking.adblock.scriptlets")
+        if urlstr is None:
+            return None
+        return self._engine.url_cosmetic_resources(urlstr).injected_script or None
 
     def generic_hide_selectors(
         self, *, classes: list[str], ids: list[str], exceptions: set[str]
@@ -266,13 +267,30 @@ class BraveAdBlocker:
         return self._engine.hidden_class_id_selectors(classes, ids, exceptions)
 
     def filter_request(self, info: interceptor.Request) -> None:
-        """Block the given request if necessary."""
-        if self._is_blocked(info.request_url, info.first_party_url, info.resource_type):
+        """Block the given request, or strip tracking parameters off its URL."""
+        result = self._check(
+            info.request_url, info.first_party_url, info.resource_type)
+        if result is None:
+            return
+
+        if result.blocked:
             logger.debug(
                 "Request to %s blocked by ad blocker.",
                 info.request_url.toDisplayString(),
             )
             info.block()
+        elif result.rewritten_url is not None:
+            # A $removeparam rule
+            new_url = QUrl(result.rewritten_url)
+            logger.debug(
+                "Request to %s rewritten to %s by ad blocker.",
+                info.request_url.toDisplayString(),
+                new_url.toDisplayString(),
+            )
+            try:
+                info.redirect(new_url, ignore_unsupported=True)
+            except interceptor.RedirectException as e:
+                logger.debug("Rewriting failed: %s", e)
 
     def read_cache(self) -> None:
         """Initialize the adblocking engine from cache file."""
@@ -285,11 +303,19 @@ class BraveAdBlocker:
         if cache_exists:
             logger.debug("Loading cached adblock data: %s", self._cache_path)
             try:
-                with _map_exceptions():
-                    self._engine.deserialize_from_file(str(self._cache_path))
-            except DeserializationError:
-                message.error("Reading adblock filter data failed (corrupted data?). "
-                              "Please run :adblock-update.")
+                self._engine.deserialize(self._cache_path.read_bytes())
+            except qute_adblock.DeserializationError as e:
+                # Either corrupted, or written by another version of the
+                # engine (i.e. after an update).
+                self._cache_unusable = True
+                if self._lists_outdated():
+                    logger.info(
+                        f"Can't use the adblock filter data ({e}), getting "
+                        "the lists again.")
+                else:
+                    message.error(
+                        "Reading adblock filter data failed (corrupted data?). "
+                        "Please run :adblock-update.")
             except OSError as e:
                 message.error(f"Reading adblock filter data failed: {e}")
         elif (
@@ -310,6 +336,8 @@ class BraveAdBlocker:
             or not config.val.content.blocking.enabled
         ):
             return False
+        if self._cache_unusable:
+            return True
 
         try:
             age = time.time() - self._cache_path.stat().st_mtime
@@ -348,7 +376,7 @@ class BraveAdBlocker:
         logger.info("Downloading adblock filter lists...")
         self._update_running = True
 
-        filter_set = adblock.FilterSet()
+        filter_set = qute_adblock.FilterSet()
         dl = blockutils.BlocklistDownloads(config.val.content.blocking.adblock.lists)
         dl.single_download_finished.connect(
             functools.partial(self._on_download_finished, filter_set=filter_set)
@@ -363,7 +391,7 @@ class BraveAdBlocker:
     def _on_lists_downloaded(
         self,
         done_count: int,
-        filter_set: "adblock.FilterSet",
+        filter_set: "qute_adblock.FilterSet",
         downloads: blockutils.BlocklistDownloads,
         quiet: bool,
     ) -> None:
@@ -384,8 +412,14 @@ class BraveAdBlocker:
                 message.error(text)
             return
 
-        self._engine = adblock.Engine(filter_set)
-        self._engine.serialize_to_file(str(self._cache_path))
+        self._engine = self._new_engine(filter_set)
+        try:
+            self._cache_path.write_bytes(self._engine.serialize())
+        except OSError as e:
+            # We still use the new filters, but only until the next start.
+            message.error(f"Writing adblock filter data failed: {e}")
+        else:
+            self._cache_unusable = False
         text = f"braveadblock: Filters successfully read from {done_count} sources."
         if quiet:
             logger.info(text)
@@ -403,7 +437,7 @@ class BraveAdBlocker:
                 logger.exception("Failed to remove adblock cache file: %s", e)
 
     def _on_download_finished(
-        self, fileobj: IO[bytes], filter_set: "adblock.FilterSet"
+        self, fileobj: IO[bytes], filter_set: "qute_adblock.FilterSet"
     ) -> None:
         """When a blocklist download finishes, add it to the given filter set.
 
@@ -430,11 +464,11 @@ def init(context: apitypes.InitContext) -> None:
     """Initialize the Brave ad blocker."""
     global ad_blocker
 
-    adblock_info = version.MODULE_INFO["adblock"]
+    adblock_info = version.MODULE_INFO["qute_adblock"]
     if not adblock_info.is_usable():
-        # We want 'adblock' to be an optional dependency. If the module is
-        # not installed or is outdated, we simply keep the `ad_blocker` global at
-        # `None`.
+        # We want 'qute_adblock' to be an optional dependency. If the module
+        # is not installed or is outdated, we simply keep the `ad_blocker`
+        # global at `None`.
         _possibly_show_missing_dependency_warning()
         return
 

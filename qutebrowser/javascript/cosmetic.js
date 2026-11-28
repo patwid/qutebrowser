@@ -14,6 +14,9 @@
  *   ID. Rather than adding all of them to every page, we collect the classes
  *   and IDs showing up in the document, and ask which of them should be
  *   hidden.
+ * - Procedural rules pick elements in ways CSS can't (e.g. by their text), or
+ *   do something else than hiding them (e.g. removing them). We look for
+ *   their elements ourselves, again whenever the document changed.
  *
  * The channel is shared by all documents loaded in a tab, so when a document
  * gets replaced while it's waiting for an answer, the answer ends up at the
@@ -32,8 +35,16 @@ window._qutebrowser.cosmetic = (function() {
     const batch_delay = 50;
     // How often to ask again after getting an answer for another document.
     const max_tries = 5;
+    // How long to wait at least before running the procedural rules again
+    // (ms), and how much longer than they took to run.
+    const procedural_delay = 100;
+    const procedural_backoff = 20;
 
     const token = `${Date.now()}-${Math.random()}`;
+    // Set on elements matched by a procedural rule, so that our stylesheet
+    // applies to them. Followed by the index of the rule for those with a
+    // style of their own.
+    const marker = `qute-${Math.random().toString(36).slice(2)}`;
 
     let bridge = null;
     let sheet = null;
@@ -44,6 +55,11 @@ window._qutebrowser.cosmetic = (function() {
     let seen_ids = new Set();
     let new_classes = [];
     let new_ids = [];
+    let generic = false;
+    let procedural = [];
+    let procedural_timer = null;
+    // Whether the document changed while procedural_timer was running.
+    let procedural_pending = false;
 
     function add_rules(rules) {
         if (!document.adoptedStyleSheets.includes(sheet)) {
@@ -116,7 +132,296 @@ window._qutebrowser.cosmetic = (function() {
         }
     }
 
+    // Get a function telling whether a string matches the argument of a
+    // rule, which is either some text to be contained, or a /regex/.
+    function text_matcher(arg) {
+        const regex = (/^\/(.+)\/([a-z]*)$/u).exec(arg);
+        if (regex) {
+            const compiled = new RegExp(regex[1], regex[2]);
+            return (text) => {
+                compiled.lastIndex = 0;
+                return compiled.test(text);
+            };
+        }
+        return (text) => text.includes(arg);
+    }
+
+    // Like text_matcher, but text has to match as a whole.
+    function value_matcher(arg) {
+        if ((/^\/.+\/[a-z]*$/u).test(arg)) {
+            return text_matcher(arg);
+        }
+        return (text) => text === arg;
+    }
+
+    function unquote(text) {
+        const quoted = (/^(["'])(.*)\1$/u).exec(text);
+        return quoted ? quoted[2] : text;
+    }
+
+    // The elements a selector relative to an element stands for: Starting
+    // with a combinator it's about other elements, otherwise it's another
+    // condition for the element itself.
+    function relative_elements(elem, selector) {
+        const trimmed = selector.trimStart();
+        if (selector !== trimmed || trimmed.startsWith(">")) {
+            return Array.from(elem.querySelectorAll(`:scope ${trimmed}`));
+        }
+        if (trimmed.startsWith("+") || trimmed.startsWith("~")) {
+            const parent = elem.parentElement;
+            if (!parent) {
+                return [];
+            }
+            const index = Array.prototype.indexOf.call(parent.children, elem);
+            return Array.from(parent.querySelectorAll(
+                `:scope > :nth-child(${index + 1}) ${trimmed}`));
+        }
+        return elem.matches(trimmed) ? [elem] : [];
+    }
+
+    function xpath_elements(context, expression) {
+        const result = document.evaluate(
+            expression, context, null,
+            XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+        const elems = [];
+        for (let i = 0; i < result.snapshotLength; i++) {
+            const node = result.snapshotItem(i);
+            if (node.nodeType === Node.ELEMENT_NODE) {
+                elems.push(node);
+            }
+        }
+        return elems;
+    }
+
+    // A step keeping an element if it passes the given test.
+    function condition(test) {
+        return (elem) => (test(elem) ? [elem] : []);
+    }
+
+    function matches_css(pseudo) {
+        return (arg) => {
+            const split = arg.indexOf(":");
+            const property = arg.slice(0, split).trim();
+            const matches = value_matcher(arg.slice(split + 1).trim());
+            return condition((elem) => matches(
+                window.getComputedStyle(elem, pseudo)
+                    .getPropertyValue(property)));
+        };
+    }
+
+    // Each of those gets the argument of a step in the selector of a
+    // procedural rule, and returns a function getting the elements this step
+    // leads to from a single element.
+    const operators = {
+        "css-selector": (arg) => (elem) => relative_elements(elem, arg),
+        "has-text": (arg) => {
+            const matches = text_matcher(arg);
+            return condition((elem) => matches(elem.textContent));
+        },
+        "matches-attr": (arg) => {
+            const split = arg.indexOf("=");
+            const name = value_matcher(
+                unquote(split === -1 ? arg : arg.slice(0, split)));
+            const value = split === -1 ?
+                () => true :
+                value_matcher(unquote(arg.slice(split + 1)));
+            return condition((elem) => Array.from(elem.attributes).some(
+                (attr) => name(attr.name) && value(attr.value)));
+        },
+        "matches-css": matches_css(null),
+        "matches-css-before": matches_css("::before"),
+        "matches-css-after": matches_css("::after"),
+        "matches-path": (arg) => {
+            const matches = text_matcher(arg);
+            return condition(() => matches(
+                window.location.pathname + window.location.search));
+        },
+        "min-text-length": (arg) => {
+            const length = parseInt(arg, 10);
+            return condition((elem) => elem.textContent.length >= length);
+        },
+        "upward": (arg) => {
+            const levels = (/^\d+$/u).test(arg) ? parseInt(arg, 10) : null;
+            return (elem) => {
+                let found = elem.parentElement;
+                if (levels === null) {
+                    found = found && found.closest(arg);
+                } else {
+                    for (let i = 1; i < levels && found; i++) {
+                        found = found.parentElement;
+                    }
+                }
+                return found ? [found] : [];
+            };
+        },
+        "xpath": (arg) => (elem) => xpath_elements(elem, arg),
+    };
+
+    // What a step means at the beginning of a selector, where there is no
+    // element to start from yet.
+    function first_elements(step) {
+        switch (step.type) {
+        case "css-selector":
+            return Array.from(document.querySelectorAll(step.arg));
+        case "xpath":
+            return xpath_elements(document, step.arg);
+        case "matches-path":
+            // A condition for the page, not for an element. Other than
+            // that, the rule is about what follows.
+            return step.run(document.documentElement).length ? null : [];
+        default:
+            return [];
+        }
+    }
+
+    function procedural_elements(rule) {
+        // null: The whole document
+        let elems = null;
+        for (const step of rule.steps) {
+            if (elems === null) {
+                elems = first_elements(step);
+            } else {
+                elems = Array.from(new Set(elems.flatMap(step.run)));
+            }
+            if (elems !== null && !elems.length) {
+                break;
+            }
+        }
+        return elems || [];
+    }
+
+    const actions = {
+        "remove": (elem) => elem.remove(),
+        "remove-attr": (elem, arg) => elem.removeAttribute(arg),
+        "remove-class": (elem, arg) => elem.classList.remove(arg),
+    };
+
+    function run_procedural() {
+        procedural_timer = null;
+        const started = performance.now();
+        // By attribute, as multiple rules can hide the same element.
+        const marked = new Map();
+        for (const rule of procedural) {
+            let elems = [];
+            try {
+                elems = procedural_elements(rule);
+            } catch (err) {
+                // A selector or expression the engine doesn't support.
+            }
+            if (rule.attribute === null) {
+                for (const elem of elems) {
+                    rule.act(elem, rule.arg);
+                }
+            } else {
+                if (!marked.has(rule.attribute)) {
+                    marked.set(rule.attribute, new Set());
+                }
+                for (const elem of elems) {
+                    marked.get(rule.attribute).add(elem);
+                }
+            }
+        }
+        for (const [attribute, elems] of marked) {
+            // Also show elements again which don't match anymore.
+            for (const elem of document.querySelectorAll(`[${attribute}]`)) {
+                if (!elems.has(elem)) {
+                    elem.removeAttribute(attribute);
+                }
+            }
+            for (const elem of elems) {
+                if (!elem.hasAttribute(attribute)) {
+                    elem.setAttribute(attribute, "");
+                }
+            }
+        }
+        return performance.now() - started;
+    }
+
+    function schedule_procedural(delay = procedural_delay) {
+        if (!procedural.length) {
+            return;
+        }
+        if (procedural_timer !== null) {
+            procedural_pending = true;
+            return;
+        }
+        procedural_timer = setTimeout(() => {
+            procedural_pending = false;
+            const pause = run_procedural() * procedural_backoff;
+            if (pause > procedural_delay) {
+                // Slow rules or a huge page: Don't let further changes
+                // trigger another run right away.
+                procedural_timer = setTimeout(() => {
+                    procedural_timer = null;
+                    if (procedural_pending) {
+                        schedule_procedural(0);
+                    }
+                }, pause);
+            }
+        }, delay);
+    }
+
+    // Undo what run_procedural() did to hide or style elements.
+    function unmark_all() {
+        const attributes = new Set(procedural.map((rule) => rule.attribute));
+        attributes.delete(null);
+        for (const attribute of attributes) {
+            for (const elem of document.querySelectorAll(`[${attribute}]`)) {
+                elem.removeAttribute(attribute);
+            }
+        }
+    }
+
+    // Turn a procedural rule we got into what run_procedural() needs, adding
+    // the CSS it needs. Returns null if there is nothing left to do for
+    // run_procedural(), or if we don't know how to handle the rule.
+    function compile_rule(rule, index, css) {
+        const action = rule.action || {"type": "hide"};
+        const compiled = {"attribute": null, "arg": action.arg};
+
+        if (action.type === "hide") {
+            compiled.attribute = marker;
+        } else if (action.type === "style") {
+            if (rule.selector.length === 1 &&
+                    rule.selector[0].type === "css-selector") {
+                // Nothing but CSS.
+                css.push(`${rule.selector[0].arg} { ${action.arg} }`);
+                return null;
+            }
+            compiled.attribute = `${marker}-${index}`;
+            css.push(`[${compiled.attribute}] { ${action.arg} }`);
+        } else if (action.type in actions) {
+            compiled.act = actions[action.type];
+        } else {
+            return null;
+        }
+
+        try {
+            compiled.steps = rule.selector.map((step) => ({
+                "type": step.type,
+                "arg": step.arg,
+                "run": operators[step.type](step.arg),
+            }));
+        } catch (err) {
+            // An unknown operator or an invalid argument.
+            return null;
+        }
+        return compiled;
+    }
+
+    // Set up the procedural rules we got, and return the CSS for them.
+    function compile_procedural(rules) {
+        const css = [`[${marker}] ${hide_declaration}`];
+        procedural = rules.map((rule, index) => compile_rule(rule, index, css))
+            .filter((rule) => rule !== null);
+        return css;
+    }
+
     function on_mutations(mutations) {
+        schedule_procedural();
+        if (!generic) {
+            return;
+        }
         for (const mutation of mutations) {
             if (mutation.type === "attributes") {
                 collect_element(mutation.target);
@@ -136,6 +441,10 @@ window._qutebrowser.cosmetic = (function() {
             observer.disconnect();
             observer = null;
         }
+        if (procedural_timer !== null) {
+            clearTimeout(procedural_timer);
+            procedural_timer = null;
+        }
     }
 
     function apply(rules) {
@@ -149,19 +458,24 @@ window._qutebrowser.cosmetic = (function() {
         seen_ids = new Set();
         new_classes = [];
         new_ids = [];
+        unmark_all();
+        procedural = [];
+        procedural_pending = false;
+        generic = false;
 
         if (!rules.enabled) {
             return;
         }
+        generic = rules.generic;
 
         const css = rules.hide.map(
             (selector) => `${selector} ${hide_declaration}`);
-        for (const [selector, declarations] of Object.entries(rules.style)) {
-            css.push(`${selector} { ${declarations.join("; ")} }`);
+        if (rules.procedural.length) {
+            css.push(...compile_procedural(rules.procedural));
         }
         add_rules(css);
 
-        if (rules.generic) {
+        if (generic || procedural.length) {
             observer = new MutationObserver(on_mutations);
             observer.observe(document, {
                 "subtree": true,
@@ -169,11 +483,12 @@ window._qutebrowser.cosmetic = (function() {
                 "attributes": true,
                 "attributeFilter": ["class", "id"],
             });
-            if (document.documentElement) {
-                collect_tree(document.documentElement);
-                ask_about_new();
-            }
         }
+        if (generic && document.documentElement) {
+            collect_tree(document.documentElement);
+            ask_about_new();
+        }
+        schedule_procedural(0);
     }
 
     function load_rules(tries = max_tries) {

@@ -10,8 +10,18 @@ import pytest
 
 pytest.importorskip("qutebrowser.qt.webenginecore")
 
+from qutebrowser.qt.core import QUrl
+
 from qutebrowser.browser.webengine import cosmetic
 from qutebrowser.components import braveadblock
+
+
+PROCEDURAL = {
+    "selector": [
+        {"type": "css-selector", "arg": ".post"},
+        {"type": "has-text", "arg": "Sponsored"},
+    ],
+}
 
 
 class FakeBlocker:
@@ -26,10 +36,15 @@ class FakeBlocker:
             return None
         return braveadblock.CosmeticResources(
             hide_selectors=[".ad"],
-            style_selectors={".foo": ["color: red"]},
+            procedural=[PROCEDURAL],
             exceptions={".kept"},
             generic=True,
         )
+
+    def scriptlets(self, url):
+        if url.host() not in ["example.com", "xn--mnchen-3ya.example"]:
+            return None
+        return "setConstant(\"a\", \"{b}\");"
 
     def generic_hide_selectors(self, *, classes, ids, exceptions):
         self.generic_calls.append((classes, ids, exceptions))
@@ -60,9 +75,31 @@ def test_rules(bridge, blocker):
         "token": "tok",
         "enabled": True,
         "hide": [".ad"],
-        "style": {".foo": ["color: red"]},
+        "procedural": [PROCEDURAL],
         "generic": True,
     }
+
+
+def test_scriptlets_code(blocker):
+    code = cosmetic.scriptlets_code(QUrl("https://example.com/page"))
+    assert code is not None
+    # Only for the page it was meant for
+    assert 'window.location.hostname !== "example.com"' in code
+    assert 'setConstant("a", "{b}");' in code
+    assert code.startswith("(function() {")
+    assert code.rstrip().endswith("})();")
+
+
+def test_scriptlets_code_idn(blocker):
+    code = cosmetic.scriptlets_code(QUrl("https://münchen.example/"))
+    assert code is not None
+    assert '"xn--mnchen-3ya.example"' in code
+
+
+def test_scriptlets_code_none(blocker, monkeypatch):
+    assert cosmetic.scriptlets_code(QUrl("https://example.org/")) is None
+    monkeypatch.setattr(braveadblock, "ad_blocker", None)
+    assert cosmetic.scriptlets_code(QUrl("https://example.com/")) is None
 
 
 def test_rules_disabled(bridge, blocker):

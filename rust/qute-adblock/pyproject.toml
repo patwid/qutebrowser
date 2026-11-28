@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.5,<2"]
+build-backend = "maturin"
+
+[project]
+name = "qute-adblock"
+description = "Python bindings for Brave's adblock engine, as used by qutebrowser"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.10"
+dynamic = ["version"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "qute_adblock._native"
