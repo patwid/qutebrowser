@@ -9,3 +9,23 @@ localhost#@#.excepted-ad
 ##.late-ad
 ##div[data-kind="attribute-ad"]
 localhost##.restyled:style(visibility: hidden !important)
+localhost##.wrap:has(> .inner-ad)
+! Procedural rules
+localhost##.post:has-text(Sponsored)
+localhost##.badge:upward(.card)
+localhost##.overlay:remove()
+localhost##.banner:matches-css(position: fixed)
+localhost##:xpath(//div[@class="xpath-ad"]/b)
+localhost##.late-post:has-text(/^hidden:\s+promoted\s\w+/i)
+localhost##:matches-path(/cosmetic.html) .path-ad
+localhost##:matches-path(/another.html) .other-path-ad
+localhost##.locked:remove-class(blurred)
+localhost##.clickable:remove-attr(onclick)
+localhost##.post:has-text(Restyled):style(visibility: hidden !important)
+! For scriptlets.html
+localhost##+js(set-constant, quteAdsBlocked, false)
+localhost##+js(abort-on-property-read, QuteBlockAdBlock)
+localhost##+js(no-setTimeout-if, /nag\d+/)
+localhost##+js(trusted-set-constant, quteTrusted, changed)
+! For test_removeparam
+$removeparam=qute_tracking

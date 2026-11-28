@@ -17,6 +17,9 @@ InterceptorType: TypeAlias = interceptors.InterceptorType
 #: Possible resource types for requests sent to interceptor.
 ResourceType = interceptors.ResourceType
 
+#: Raised by :meth:`Request.redirect` if a request can't be redirected.
+RedirectException = interceptors.RedirectException
+
 
 def register(interceptor: InterceptorType) -> None:
     """Register a request interceptor.

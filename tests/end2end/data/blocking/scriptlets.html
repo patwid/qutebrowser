@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <meta charset="utf-8">
+        <title>Scriptlets</title>
+        <script>
+            // What a page checking for an adblocker might do, right away.
+            const results = [];
+            window.quteAdsBlocked = true;
+            results.push(`constant: ${window.quteAdsBlocked}`);
+            try {
+                window.QuteBlockAdBlock;
+                results.push("property read: allowed");
+            } catch (err) {
+                results.push("property read: aborted");
+            }
+            window.quteTrusted = "original";
+            results.push(`trusted: ${window.quteTrusted}`);
+
+            let nagged = "no";
+            setTimeout(function nag42() {
+                nagged = "yes";
+            }, 0);
+            setTimeout(() => {
+                results.push(`nag timer: ${nagged}`);
+                for (const result of results) {
+                    const elem = document.createElement("p");
+                    elem.textContent = result;
+                    document.body.appendChild(elem);
+                }
+                console.log("scriptlet results shown");
+            }, 100);
+        </script>
+    </head>
+    <body>
+    </body>
+</html>

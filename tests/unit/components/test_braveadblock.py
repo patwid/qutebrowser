@@ -13,6 +13,7 @@ from qutebrowser.qt.core import QUrl
 
 import pytest
 
+from qutebrowser.api import interceptor
 from qutebrowser.api.interceptor import ResourceType
 from qutebrowser.components import braveadblock
 from qutebrowser.components.utils import blockutils
@@ -75,6 +76,7 @@ NOT_OKAY_URLS = [
 ]
 
 
+# Requests which older versions of the engine blocked by mistake.
 BUGGY_URLS = [
     # https://github.com/brave/adblock-rust/issues/146
     ("https://example.org/example.png", None, ResourceType.image),
@@ -155,7 +157,7 @@ def easylist_easyprivacy(easylist_easyprivacy_both):
 
 @pytest.fixture
 def ad_blocker(config_stub, data_tmpdir):
-    pytest.importorskip("adblock")
+    pytest.importorskip("qute_adblock")
     return braveadblock.BraveAdBlocker(data_dir=pathlib.Path(str(data_tmpdir)))
 
 
@@ -348,9 +350,9 @@ def test_update_empty_directory_blocklist(ad_blocker, config_stub, empty_dir, ca
 
 
 @pytest.mark.parametrize('url_str, source_url_str, resource_type', BUGGY_URLS)
-def test_buggy_url_workaround(ad_blocker, config_stub, easylist_easyprivacy,
-                              url_str, source_url_str, resource_type):
-    """Make sure our workaround for buggy brave-adblock URLs works."""
+def test_buggy_urls(ad_blocker, config_stub, easylist_easyprivacy,
+                    url_str, source_url_str, resource_type):
+    """Make sure requests without a (usable) page they come from are fine."""
     config_stub.val.content.blocking.adblock.lists = easylist_easyprivacy
     ad_blocker.adblock_update()
 
@@ -365,30 +367,9 @@ def test_buggy_url_workaround(ad_blocker, config_stub, easylist_easyprivacy,
     assert not ad_blocker._is_blocked(url, source_url, resource_type)
 
 
-@pytest.mark.parametrize('url_str, source_url_str, resource_type', BUGGY_URLS)
-def test_buggy_url_workaround_needed(ad_blocker, config_stub, easylist_easyprivacy,
-                                     url_str, source_url_str, resource_type):
-    """Make sure our workaround for buggy brave-adblock URLs is still needed.
-
-    If this test fails, https://github.com/brave/adblock-rust/issues/146 was likely
-    fixed and we should remove the workaround (if the `adblock` version is new enough).
-    """
-    config_stub.val.content.blocking.adblock.lists = easylist_easyprivacy
-    ad_blocker.adblock_update()
-
-    resource_type_str = braveadblock._resource_type_to_string(resource_type)
-    if source_url_str is None:
-        source_url_str = ""
-
-    result = ad_blocker._engine.check_network_urls(
-        url=url_str,
-        source_url=source_url_str,
-        request_type=resource_type_str
-    )
-    assert result.matched
-
-
-def test_corrupt_cache_handling(ad_blocker, message_mock, caplog):
+def test_corrupt_cache_handling(ad_blocker, config_stub, message_mock, caplog):
+    """Without automatic updates, the user is told to update."""
+    config_stub.val.content.blocking.adblock.update_interval = 0
     ad_blocker._cache_path.write_text("blablub")
 
     with caplog.at_level(logging.ERROR):
@@ -398,6 +379,124 @@ def test_corrupt_cache_handling(ad_blocker, message_mock, caplog):
     assert msg.text == (
         "Reading adblock filter data failed (corrupted data?). "
         "Please run :adblock-update.")
+
+
+def test_corrupt_cache_auto_update(ad_blocker, config_stub, easylist_easyprivacy,
+                                   message_mock):
+    """An unusable cache (e.g. of an older engine) is replaced on its own."""
+    config_stub.val.content.blocking.adblock.lists = easylist_easyprivacy
+    config_stub.val.content.blocking.adblock.update_interval = 4
+    ad_blocker._cache_path.write_text("blablub")
+
+    ad_blocker.read_cache()
+    assert not message_mock.messages
+
+    # Despite the file being new
+    ad_blocker.auto_update()
+    assert_urls(ad_blocker, NOT_OKAY_URLS, True)
+    assert ad_blocker._cache_path.read_bytes() != b"blablub"
+
+    mtime = ad_blocker._cache_path.stat().st_mtime
+    ad_blocker.auto_update()
+    assert ad_blocker._cache_path.stat().st_mtime == mtime
+
+
+class FakeRequest(interceptor.Request):
+
+    """A request remembering where it was redirected to."""
+
+    def __init__(self, url, first_party_url="https://example.com/",
+                 resource_type=ResourceType.xhr, redirectable=True):
+        super().__init__(
+            first_party_url=QUrl(first_party_url),
+            request_url=QUrl(url),
+            resource_type=resource_type,
+        )
+        self.redirected_to = None
+        self._redirectable = redirectable
+
+    def redirect(self, url, *, ignore_unsupported=False):
+        if not self._redirectable:
+            assert ignore_unsupported
+            return
+        self.redirected_to = url
+
+
+class TestFilterRequest:
+
+    """Test what happens to requests."""
+
+    RULES = """
+        ||ads.example^
+        ||tracker.example^$removeparam=utm_source
+        $removeparam=fbclid
+    """
+
+    @pytest.fixture(autouse=True)
+    def rules(self, ad_blocker, config_stub, tmp_path):
+        path = tmp_path / "rules.txt"
+        path.write_text(textwrap.dedent(self.RULES), encoding="utf-8")
+        config_stub.val.content.blocking.adblock.lists = [
+            QUrl.fromLocalFile(str(path)).toString()]
+        config_stub.val.content.blocking.enabled = True
+        config_stub.val.content.blocking.whitelist = None
+        ad_blocker.adblock_update(quiet=True)
+
+    def test_blocked(self, ad_blocker):
+        request = FakeRequest("https://ads.example/ad.js?fbclid=1")
+        ad_blocker.filter_request(request)
+        assert request.is_blocked
+        assert request.redirected_to is None
+
+    def test_untouched(self, ad_blocker):
+        request = FakeRequest("https://tracker.example/api?page=2")
+        ad_blocker.filter_request(request)
+        assert not request.is_blocked
+        assert request.redirected_to is None
+
+    @pytest.mark.parametrize("url, expected", [
+        ("https://tracker.example/api?utm_source=x&page=2",
+         "https://tracker.example/api?page=2"),
+        ("https://tracker.example/api?fbclid=1&utm_source=x",
+         "https://tracker.example/api"),
+        ("https://other.example/?page=2&fbclid=1",
+         "https://other.example/?page=2"),
+    ])
+    def test_removeparam(self, ad_blocker, url, expected):
+        request = FakeRequest(url)
+        ad_blocker.filter_request(request)
+        assert not request.is_blocked
+        assert request.redirected_to == QUrl(expected)
+
+    def test_removeparam_main_frame(self, ad_blocker):
+        url = "https://other.example/?page=2&fbclid=1"
+        request = FakeRequest(
+            url, first_party_url=url, resource_type=ResourceType.main_frame)
+        ad_blocker.filter_request(request)
+        assert request.redirected_to == QUrl("https://other.example/?page=2")
+
+    def test_removeparam_unsupported(self, ad_blocker):
+        """A request which can't be redirected (e.g. a POST) is left alone."""
+        request = FakeRequest(
+            "https://other.example/?fbclid=1", redirectable=False)
+        ad_blocker.filter_request(request)
+        assert not request.is_blocked
+
+    @pytest.mark.parametrize("url", [
+        "https://ads.example/ad.js", "https://other.example/?fbclid=1"])
+    def test_whitelisted(self, ad_blocker, config_stub, url):
+        config_stub.val.content.blocking.whitelist = [
+            "*://ads.example/*", "*://other.example/*"]
+        request = FakeRequest(url)
+        ad_blocker.filter_request(request)
+        assert not request.is_blocked
+        assert request.redirected_to is None
+
+    def test_disabled(self, ad_blocker, config_stub):
+        config_stub.val.content.blocking.enabled = False
+        request = FakeRequest("https://other.example/?fbclid=1")
+        ad_blocker.filter_request(request)
+        assert request.redirected_to is None
 
 
 class TestAutoUpdate:
@@ -513,8 +612,18 @@ class TestCosmetic:
         example.com#@#.excepted-ad
         ##div[data-ad]
         example.com##.restyled:style(color: red !important)
+        example.com##.card:has(.sponsored)
+        example.com##.post:has-text(/Promoted|Sponsored/):upward(2)
+        example.com##.overlay:remove()
+        regex.example##.post:has-text(/^\\s*Ad\\d+\\.$/)
         nogeneric.example#@#+generichide
         @@||nogeneric.example^$generichide
+        example.com##+js(set-constant, adsBlocked, false)
+        example.com##+js(no-setTimeout-if, /nag\\d+/)
+        example.com##+js(trusted-set-cookie, consent, yes)
+        example.com##+js(does-not-exist, foo)
+        example.org##+js(abort-on-property-read, BlockAdBlock)
+        example.org#@#+js(abort-on-property-read, BlockAdBlock)
     """
 
     @pytest.fixture(autouse=True)
@@ -531,8 +640,25 @@ class TestCosmetic:
         res = ad_blocker.cosmetic_resources(QUrl("https://example.com/page"))
         assert res is not None
         # Generic rules for a single class/ID are not part of this
-        assert res.hide_selectors == [".site-ad", "div[data-ad]"]
-        assert res.style_selectors == {".restyled": ["color: red !important"]}
+        assert res.hide_selectors == [
+            ".card:has(.sponsored)", ".site-ad", "div[data-ad]"]
+        assert res.procedural == [
+            {
+                "selector": [{"type": "css-selector", "arg": ".overlay"}],
+                "action": {"type": "remove"},
+            },
+            {
+                "selector": [
+                    {"type": "css-selector", "arg": ".post"},
+                    {"type": "has-text", "arg": "/Promoted|Sponsored/"},
+                    {"type": "upward", "arg": "2"},
+                ],
+            },
+            {
+                "selector": [{"type": "css-selector", "arg": ".restyled"}],
+                "action": {"type": "style", "arg": "color: red !important"},
+            },
+        ]
         assert res.exceptions == {".excepted-ad"}
         assert res.generic
 
@@ -540,8 +666,19 @@ class TestCosmetic:
         res = ad_blocker.cosmetic_resources(QUrl("https://example.net/"))
         assert res is not None
         assert res.hide_selectors == ["div[data-ad]"]
-        assert not res.style_selectors
+        assert not res.procedural
         assert not res.exceptions
+
+    def test_procedural_regex(self, ad_blocker):
+        """Regexes get to us the way they are written in the list."""
+        res = ad_blocker.cosmetic_resources(QUrl("https://regex.example/"))
+        assert res is not None
+        assert res.procedural == [{
+            "selector": [
+                {"type": "css-selector", "arg": ".post"},
+                {"type": "has-text", "arg": r"/^\s*Ad\d+\.$/"},
+            ],
+        }]
 
     def test_generichide(self, ad_blocker):
         res = ad_blocker.cosmetic_resources(QUrl("https://nogeneric.example/"))
@@ -582,6 +719,47 @@ class TestCosmetic:
         )
         assert selectors == [".generic-ad"]
 
+    def test_scriptlets(self, ad_blocker):
+        code = ad_blocker.scriptlets(QUrl("https://example.com/page"))
+        assert code is not None
+        # The functions of uBlock Origin, and their dependencies
+        assert "function setConstant(" in code
+        assert "function safeSelf(" in code
+        # Called with the arguments of the rules, unharmed
+        assert 'setConstant("adsBlocked", "false")' in code
+        assert r'preventSetTimeout("/nag\\d+/")' in code
+
+    def test_scriptlets_trusted(self, ad_blocker):
+        """Scriptlets needing a trusted list are not available."""
+        code = ad_blocker.scriptlets(QUrl("https://example.com/page"))
+        assert "trustedSetCookie(" not in code
+        assert '"consent"' not in code
+
+    @pytest.mark.parametrize("url", [
+        "https://example.net/",  # no rules
+        "https://example.org/",  # excepted
+        "qute://version", "file:///tmp/foo.html", "about:blank", ""])
+    def test_no_scriptlets(self, ad_blocker, url):
+        assert ad_blocker.scriptlets(QUrl(url)) is None
+
+    @pytest.mark.parametrize("setting", [
+        "content.blocking.enabled", "content.blocking.adblock.scriptlets"])
+    def test_scriptlets_disabled(self, ad_blocker, config_stub, setting):
+        config_stub.set_obj(setting, False)
+        assert ad_blocker.scriptlets(QUrl("https://example.com/")) is None
+
+    def test_scriptlets_independent(self, ad_blocker, config_stub):
+        """Hiding elements and scriptlets can be turned off separately."""
+        url = QUrl("https://example.com/")
+        config_stub.val.content.blocking.adblock.hide_elements = False
+        assert ad_blocker.cosmetic_resources(url) is None
+        assert ad_blocker.scriptlets(url) is not None
+
+        config_stub.val.content.blocking.adblock.hide_elements = True
+        config_stub.val.content.blocking.adblock.scriptlets = False
+        assert ad_blocker.cosmetic_resources(url) is not None
+        assert ad_blocker.scriptlets(url) is None
+
     def test_from_cache(self, ad_blocker, data_tmpdir):
         """The rules are still there after restarting."""
         new_blocker = braveadblock.BraveAdBlocker(
@@ -592,6 +770,7 @@ class TestCosmetic:
         assert ".site-ad" in res.hide_selectors
         assert new_blocker.generic_hide_selectors(
             classes=["generic-ad"], ids=[], exceptions=set()) == [".generic-ad"]
+        assert new_blocker.scriptlets(QUrl("https://example.com/")) is not None
 
 
 def test_resource_type_strings_complete():

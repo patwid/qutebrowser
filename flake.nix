@@ -12,6 +12,56 @@
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
+      # The scriptlets which rules of adblock lists can run on pages are taken
+      # from uBlock Origin.
+      ublockOrigin =
+        pkgs:
+        pkgs.fetchFromGitHub {
+          owner = "gorhill";
+          repo = "uBlock";
+          tag = "1.77.4";
+          hash = "sha256-Hwb8zOJGt6E0P+8K9X0sV10zmPnESEMoarUwc1HVRvk=";
+        };
+
+      # Our own Python bindings for Brave's adblock engine, bundled with the
+      # scriptlets above.
+      quteAdblock =
+        ps:
+        let
+          inherit (ps) pkgs;
+        in
+        ps.buildPythonPackage {
+          pname = "qute-adblock";
+          version = (fromTOML (builtins.readFile ./rust/qute-adblock/Cargo.toml)).package.version;
+          pyproject = true;
+
+          src = ./rust/qute-adblock;
+          cargoDeps = pkgs.rustPlatform.importCargoLock {
+            lockFile = ./rust/qute-adblock/Cargo.lock;
+          };
+
+          nativeBuildInputs = [
+            pkgs.rustPlatform.cargoSetupHook
+            pkgs.rustPlatform.maturinBuildHook
+            pkgs.nodejs
+          ];
+
+          preBuild = ''
+            node scriptlets.mjs ${ublockOrigin pkgs} > python/qute_adblock/scriptlets.json
+          '';
+
+          # The Rust tests, what uses the bindings is tested with qutebrowser.
+          preInstallCheck = ''
+            cargo test --release --offline
+          '';
+          pythonImportsCheck = [ "qute_adblock" ];
+
+          meta = {
+            description = "Python bindings for Brave's adblock engine, as used by qutebrowser";
+            license = pkgs.lib.licenses.gpl3Plus;
+          };
+        };
+
       # Runtime Python dependencies, shared by the package and the dev shell.
       pythonDeps =
         ps: with ps; [
@@ -21,7 +71,7 @@
           pyqt6-webengine
           # Optional
           pygments
-          adblock
+          (quteAdblock ps)
         ];
 
       # The end-to-end tests need pytest-bdd 8 or newer, nixpkgs only has 7.

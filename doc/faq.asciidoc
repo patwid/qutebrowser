@@ -90,20 +90,23 @@ security bugs, please contact me directly at mail@qutebrowser.org, GPG ID
 https://www.the-compiler.org/pubkey.asc[0x916eb0c8fd55a072].
 
 Is there an ad blocker?::
-    Since version 2.0.0, if the
-    https://pypi.org/project/adblock/[Python `adblock` library] is available,
-    it will be used to integrate
-    https://github.com/brave/adblock-rust[Brave's Rust adblocker library]
-    for improved adblocking, based on
+    Yes, if the `qute_adblock` library (part of the qutebrowser repository,
+    see `rust/qute-adblock`) is available. It integrates
+    https://github.com/brave/adblock-rust[Brave's Rust adblocker library],
+    using
     https://help.eyeo.com/en/adblockplus/how-to-write-filters[ABP-like filter lists]
-    (such as https://easylist.to/[EasyList]).
-    If that library is unavailable or on older versions of qutebrowser, a
-    simpler built-in ad blocker is used instead. It takes `/etc/hosts`-like lists
-    and thus is only able to block entire hosts.
+    (such as https://easylist.to/[EasyList]) set via
+    `content.blocking.adblock.lists`.
 +
-Note that even the more sophisticated blocker
-https://github.com/qutebrowser/qutebrowser/issues/5754[does not support element hiding]
-(cosmetic filtering) yet, it only blocks network requests.
+Apart from blocking network requests, it hides page elements (cosmetic
+filtering, including the procedural rules of uBlock Origin such as
+`:has-text()`), strips tracking parameters off URLs (`$removeparam`) and runs
+the https://github.com/gorhill/uBlock/wiki/Resources-Library[scriptlets] of
+uBlock Origin (`##+js(...)`). The latter two are mostly used by
+https://github.com/uBlockOrigin/uAssets[uBlock Origin's own lists], which are
+not part of the default lists. Rules replacing a request by a harmless
+resource (`$redirect`) block it instead, and rules changing the response
+(`$csp`, `$replace`, HTML filtering) are ignored.
 
 How can I get No-Script-like behavior?::
     To disable JavaScript by default:

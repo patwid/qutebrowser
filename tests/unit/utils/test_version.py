@@ -638,7 +638,7 @@ class TestModuleVersions:
         assert version._module_versions() == expected
 
     @pytest.mark.parametrize('module, expected', [
-        ('adblock', 'adblock: no'),
+        ('qute_adblock', 'qute_adblock: no'),
     ])
     def test_missing_module(self, module, expected, import_fake):
         """Test with a module missing.
@@ -671,8 +671,8 @@ class TestModuleVersions:
 
     def test_outdated_adblock(self, import_fake):
         """Test that warning is shown when adblock module is outdated."""
-        mod_info = version.MODULE_INFO["adblock"]
-        fake_version = "0.1.0"
+        mod_info = version.MODULE_INFO["qute_adblock"]
+        fake_version = "0.0.1"
 
         # Needed after mocking version attribute
         mod_info._reset_cache()
@@ -685,8 +685,9 @@ class TestModuleVersions:
         assert mod_info.is_outdated()
         assert not mod_info.is_usable()
 
-        expected = f"adblock: {fake_version} (< {mod_info.min_version}, outdated)"
-        idx = list(version.MODULE_INFO).index("adblock")
+        expected = (
+            f"qute_adblock: {fake_version} (< {mod_info.min_version}, outdated)")
+        idx = list(version.MODULE_INFO).index("qute_adblock")
         assert version._module_versions()[idx] == expected
 
     def test_importlib_not_found(self, importlib_metadata_mock: unittest.mock.Mock):
@@ -735,7 +736,7 @@ class TestModuleVersions:
         # jinja2: removed in 3.3
         ('pygments', True),
         ('yaml', True),
-        ('adblock', True),
+        ('qute_adblock', True),
         ('dataclasses', False),
     ])
     def test_existing_attributes(self, name, has_version):

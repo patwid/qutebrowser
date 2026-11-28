@@ -913,6 +913,19 @@ class _WebEngineScripts(QObject):
         for script in scripts.find(f'_qute_{name}'):
             scripts.remove(script)
 
+    def update_scriptlets(self, url):
+        """Set the adblock scriptlets for a navigation to the given URL.
+
+        Unlike our other scripts, those differ from page to page, and run in
+        the world of the page. Scripts set when a navigation is requested
+        still apply to the document it results in.
+        """
+        self._remove_js('scriptlets')
+        code = cosmetic.scriptlets_code(url)
+        if code is not None:
+            self._inject_js('scriptlets', code,
+                            world=QWebEngineScript.ScriptWorldId.MainWorld)
+
     def init(self):
         """Initialize global qutebrowser JavaScript."""
         js_code = javascript.wrap_global(
@@ -1338,6 +1351,9 @@ class WebEngineTab(browsertab.AbstractTab):
     @pyqtSlot(usertypes.NavigationRequest)
     def _on_navigation_request(self, navigation):
         super()._on_navigation_request(navigation)
+
+        if navigation.is_main_frame and navigation.accepted:
+            self._scripts.update_scriptlets(navigation.url)
 
         # WORKAROUND for QtWebEngine not allowing form requests from
         # qute:// to outside domains.

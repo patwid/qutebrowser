@@ -9,12 +9,12 @@ import time
 import pytest
 
 try:
-    import adblock
+    import qute_adblock
 except ImportError:
-    adblock = None
+    qute_adblock = None
 
 needs_adblock_lib = pytest.mark.skipif(
-    adblock is None, reason="Needs 'adblock' library")
+    qute_adblock is None, reason="Needs 'qute_adblock' library")
 
 
 @needs_adblock_lib
@@ -74,6 +74,87 @@ def test_cosmetic_filtering(quteproc, cosmetic_rules):
         ':jseval --world main '
         'getComputedStyle(document.querySelector(".restyled")).visibility')
     quteproc.wait_for(message='hidden', category='message')
+
+
+@needs_adblock_lib
+def test_procedural_filtering(quteproc, cosmetic_rules):
+    """Rules which need more than CSS are applied too."""
+    quteproc.open_path('data/blocking/cosmetic.html')
+    content = _wait_for_content(quteproc, lambda text: 'hidden:' not in text)
+
+    for kept in [
+        'kept: :has() rule without a match',
+        'kept: regular post',
+        'kept: matches-css rule without a match',
+        'kept: next to xpath rule',
+        'kept: matches-path rule for another page',
+        'kept: class and attribute removed',
+    ]:
+        assert kept in content
+
+    quteproc.send_cmd(':jseval --quiet --world main add_late_post()')
+    quteproc.wait_for_js('late post added')
+    _wait_for_content(quteproc, lambda text: 'hidden:' not in text)
+
+    for code, expected in [
+        # Removed, not only hidden
+        ('String(document.querySelector(".overlay"))', 'null'),
+        ('document.querySelector(".locked").className', 'locked clickable'),
+        ('String(document.querySelector(".locked").hasAttribute("onclick"))',
+         'false'),
+        ('getComputedStyle(document.querySelector(".procedural-restyled"))'
+         '.visibility', 'hidden'),
+    ]:
+        quteproc.send_cmd(f':jseval --world main {code}')
+        quteproc.wait_for(message=expected, category='message')
+
+
+@needs_adblock_lib
+def test_scriptlets(quteproc, cosmetic_rules):
+    quteproc.open_path('data/blocking/scriptlets.html')
+    quteproc.wait_for_js('scriptlet results shown')
+    content = quteproc.get_content()
+
+    assert 'constant: false' in content
+    assert 'property read: aborted' in content
+    assert 'nag timer: no' in content
+    # Needs a trusted list, which we don't have
+    assert 'trusted: original' in content
+
+
+@needs_adblock_lib
+@pytest.mark.parametrize('setting', [
+    'content.blocking.adblock.scriptlets',
+    'content.blocking.enabled',
+])
+def test_scriptlets_disabled(quteproc, cosmetic_rules, setting):
+    quteproc.set_setting(setting, 'false')
+    quteproc.open_path('data/blocking/scriptlets.html')
+    quteproc.wait_for_js('scriptlet results shown')
+    content = quteproc.get_content()
+
+    assert 'constant: true' in content
+    assert 'property read: allowed' in content
+    assert 'nag timer: yes' in content
+
+
+@needs_adblock_lib
+def test_scriptlets_other_page(quteproc, cosmetic_rules):
+    """Scriptlets of a page don't leak into the next one."""
+    quteproc.open_path('data/blocking/scriptlets.html')
+    quteproc.wait_for_js('scriptlet results shown')
+
+    quteproc.set_setting('content.blocking.adblock.scriptlets', 'false')
+    quteproc.open_path('data/blocking/scriptlets.html?again')
+    quteproc.wait_for_js('scriptlet results shown')
+    assert 'constant: true' in quteproc.get_content()
+
+
+@needs_adblock_lib
+def test_removeparam(quteproc, cosmetic_rules, server):
+    quteproc.open_path('data/hello.txt?qute_tracking=abc&page=2', wait=False)
+    quteproc.wait_for_load_finished('data/hello.txt?page=2')
+    assert server.get_requests()[-1].path == '/data/hello.txt?page=2'
 
 
 @needs_adblock_lib

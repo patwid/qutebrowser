@@ -2,12 +2,16 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Hiding page elements matched by cosmetic rules of the adblock lists.
+"""Applying the cosmetic rules of the adblock lists to pages.
 
-The work is split between javascript/cosmetic.js running in the page, and the
-adblock engine in components/braveadblock.py. CosmeticBridge connects the two
-via a QWebChannel, which is only exposed to our own (isolated) JavaScript
-world, not to the page.
+For hiding elements, the work is split between javascript/cosmetic.js running
+in the page, and the adblock engine in components/braveadblock.py.
+CosmeticBridge connects the two via a QWebChannel, which is only exposed to
+our own (isolated) JavaScript world, not to the page.
+
+Scriptlets are different: They need to run in the world of the page, before
+its own scripts. Asking for them from inside the page would be too late, so
+scriptlets_code() is used when a navigation starts instead.
 """
 
 import json
@@ -24,6 +28,21 @@ from qutebrowser.utils import log, resources, javascript
 # up to it.
 _MAX_NAMES = 10000
 _MAX_NAME_LENGTH = 256
+
+# The scriptlets are picked when a navigation starts, which might then end up
+# somewhere else, or nowhere at all, hence the check.
+#
+# scriptletGlobals is what uBlock Origin uses to pass settings to them, we
+# don't have any.
+_SCRIPTLETS_TEMPLATE = """
+(function() {{
+if (window.location.hostname !== {host}) {{
+    return;
+}}
+const scriptletGlobals = {{}};
+{code}
+}})();
+""".lstrip()
 
 
 @functools.cache
@@ -42,6 +61,23 @@ def js_code() -> str:
         qwebchannel_code,
         resources.read_file('javascript/cosmetic.js'),
     )
+
+
+def scriptlets_code(url: QUrl) -> str | None:
+    """Get the JavaScript to run in the world of the page with the given URL.
+
+    Return:
+        None if there is nothing to run.
+    """
+    blocker = braveadblock.ad_blocker
+    code = None if blocker is None else blocker.scriptlets(url)
+    if code is None:
+        return None
+
+    log.network.debug(f"Scriptlets for {url.toDisplayString()}")
+    # What location.hostname is going to be
+    host = bytes(QUrl.toAce(url.host())).decode('ascii')
+    return _SCRIPTLETS_TEMPLATE.format(host=json.dumps(host), code=code)
 
 
 def _names(value: object) -> list[str]:
@@ -92,14 +128,14 @@ class CosmeticBridge(QObject):
         log.network.debug(
             f"Cosmetic rules for {url.toDisplayString()}: "
             f"{len(found.hide_selectors)} hidden, "
-            f"{len(found.style_selectors)} styled, "
+            f"{len(found.procedural)} procedural, "
             f"{len(found.exceptions)} exceptions, generic: {found.generic}")
         self._exceptions = found.exceptions
         return json.dumps({
             'token': token,
             'enabled': True,
             'hide': found.hide_selectors,
-            'style': found.style_selectors,
+            'procedural': found.procedural,
             'generic': found.generic,
         })
 

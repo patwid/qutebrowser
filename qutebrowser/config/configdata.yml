@@ -676,6 +676,20 @@ content.blocking.adblock.hide_elements:
     empty space a blocked ad leaves behind. Elements inside of frames are not
     hidden.
 
+content.blocking.adblock.scriptlets:
+  default: true
+  supports_pattern: true
+  type: Bool
+  desc: >-
+    Run the scriptlets requested by the lists in `content.blocking.adblock.lists`.
+
+    Scriptlets are pieces of JavaScript taken from uBlock Origin, which a rule
+    can run on a page before the page's own scripts, e.g. to stop a page from
+    detecting that its ads were blocked. Only uBlock Origin's own lists make
+    much use of them. Scriptlets which could be used to do more than that
+    (those uBlock Origin only allows in its own lists) are never run, and
+    neither are any inside of frames.
+
 content.blocking.adblock.update_interval:
   default: 4
   type:

@@ -75,9 +75,10 @@ Removed
   `:rl-unix-filename-rubout` were removed, as well as `:tab-only --force`.
   `:tab-focus` without an index or count is now an error.
 - The host blocker was removed, Brave's ABP-style adblocker (needing the
-  `adblock` package) is the only ad blocker left. The `content.blocking.method`,
-  `content.blocking.hosts.lists` and `content.blocking.hosts.block_subdomains`
-  settings and `scripts/hostblock_blame.py` are gone.
+  `qute_adblock` package, see below) is the only ad blocker left. The
+  `content.blocking.method`, `content.blocking.hosts.lists` and
+  `content.blocking.hosts.block_subdomains` settings and
+  `scripts/hostblock_blame.py` are gone.
 - PDF.js support was removed: The `content.pdfjs` setting, `qute://pdfjs`,
   `:prompt-open-download --pdfjs` (with its `<Ctrl-P>` binding) and the
   `no-system-pdfjs` debug flag are gone.
@@ -111,6 +112,22 @@ Changed
 - Adblock/hosts lists and Greasemonkey `@require` scripts are fetched in the
   background, without showing up in the download bar. A failing blocklist
   download doesn't prevent `:adblock-update` from finishing anymore.
+- The adblocker now uses its own Python bindings for a current version of
+  Brave's adblock engine (`qute_adblock`, in `rust/qute-adblock`) instead of
+  the unmaintained `adblock` package from PyPI. With them:
+  * Procedural cosmetic rules (`:has-text()`, `:upward()`, `:matches-css()`,
+    `:xpath()`, `:remove()`, `:remove-attr()`, ...) and rules using `:has()`
+    are applied, instead of being ignored.
+  * The scriptlets of uBlock Origin (`##+js(...)` rules) are run on the pages
+    they are for. This can be turned off via the new
+    `content.blocking.adblock.scriptlets` setting. Scriptlets uBlock Origin
+    only allows in its own lists (`trusted-...`) are never run.
+  * Tracking parameters are removed from URLs (`$removeparam` rules).
+  * Requests not coming from a web page (e.g. those of a local file) are
+    subject to blocking too.
+  * The cached filter data of the old engine can't be read. The block lists
+    are downloaded again after the first start, or need an `:adblock-update`
+    if `content.blocking.adblock.update_interval` is 0.
 
 Fixed
 ~~~~~
