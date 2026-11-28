@@ -104,7 +104,7 @@ filtering, including the procedural rules of uBlock Origin such as
 the https://github.com/gorhill/uBlock/wiki/Resources-Library[scriptlets] of
 uBlock Origin (`##+js(...)`). The latter two are mostly used by
 https://github.com/uBlockOrigin/uAssets[uBlock Origin's own lists], which are
-not part of the default lists. Rules replacing a request by a harmless
+part of the default lists. Rules replacing a request by a harmless
 resource (`$redirect`) block it instead, and rules changing the response
 (`$csp`, `$replace`, HTML filtering) are ignored.
 

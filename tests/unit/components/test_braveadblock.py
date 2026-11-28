@@ -540,6 +540,48 @@ class TestAutoUpdate:
         ad_blocker.auto_update()
         assert ad_blocker._cache_path.stat().st_mtime > mtime
 
+    def test_lists_changed(self, ad_blocker, config_stub, easylist_easyprivacy):
+        """With other lists than the cache was built from, we update early."""
+        ad_blocker.adblock_update(quiet=True)
+        mtime = self._set_cache_age(ad_blocker, days=3)
+        assert_urls(ad_blocker, NOT_OKAY_URLS, True)
+
+        config_stub.val.content.blocking.adblock.lists = [
+            easylist_easyprivacy[1]]
+        ad_blocker.auto_update()
+        assert ad_blocker._cache_path.stat().st_mtime > mtime
+
+        # ... but only once
+        mtime = self._set_cache_age(ad_blocker, days=3)
+        ad_blocker.auto_update()
+        assert ad_blocker._cache_path.stat().st_mtime == mtime
+
+    def test_lists_unknown(self, ad_blocker):
+        """A cache from before we kept track of its lists is updated."""
+        ad_blocker.adblock_update(quiet=True)
+        ad_blocker._cache_lists_path.unlink()
+        mtime = self._set_cache_age(ad_blocker, days=3)
+
+        ad_blocker.auto_update()
+        assert ad_blocker._cache_path.stat().st_mtime > mtime
+        assert ad_blocker._cache_lists_path.is_file()
+
+    def test_lists_unreadable(self, ad_blocker, caplog):
+        ad_blocker.adblock_update(quiet=True)
+        ad_blocker._cache_lists_path.write_text("{", encoding="utf-8")
+        mtime = self._set_cache_age(ad_blocker, days=3)
+
+        with caplog.at_level(logging.ERROR):
+            ad_blocker.auto_update()
+        assert ad_blocker._cache_path.stat().st_mtime == mtime
+
+    def test_lists_removed(self, ad_blocker, config_stub):
+        ad_blocker.adblock_update(quiet=True)
+        config_stub.val.content.blocking.adblock.lists = None
+        ad_blocker.update_files()
+        assert not ad_blocker._cache_path.exists()
+        assert not ad_blocker._cache_lists_path.exists()
+
     @pytest.mark.parametrize("reason", [
         "interval", "disabled", "no-lists", "basedir", "running"])
     def test_not_updating(self, ad_blocker, config_stub, reason):
@@ -597,6 +639,34 @@ class TestAutoUpdate:
             assert expected not in texts
         else:
             assert expected in texts
+
+
+def test_if_directives(ad_blocker, config_stub, tmp_path):
+    """Rules for other browsers than ours are left out."""
+    path = tmp_path / "rules.txt"
+    path.write_text("\n".join([
+        "!#if env_firefox",
+        "||firefox.example.org^",
+        "!#else",
+        "||chromium.example.org^",
+        "!#endif",
+        "!#if !cap_html_filtering",
+        "||nohtml.example.org^",
+        "!#endif",
+    ]), encoding="utf-8")
+    config_stub.val.content.blocking.enabled = True
+    config_stub.val.content.blocking.adblock.lists = [
+        QUrl.fromLocalFile(str(path)).toString()]
+    ad_blocker.adblock_update()
+
+    first_party = QUrl("https://example.com/")
+    blocked = {
+        host: ad_blocker._is_blocked(
+            QUrl(f"https://{host}.example.org/x.js"), first_party,
+            ResourceType.script)
+        for host in ["firefox", "chromium", "nohtml"]
+    }
+    assert blocked == {"firefox": False, "chromium": True, "nohtml": True}
 
 
 class TestCosmetic:
