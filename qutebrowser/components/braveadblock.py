@@ -71,6 +71,10 @@ _SCRIPTLET_CALL_RE = re.compile(
 # often to check for outdated lists afterwards (in ms).
 _AUTO_UPDATE_STARTUP_DELAY = 10 * 1000
 _AUTO_UPDATE_CHECK_INTERVAL = 24 * 60 * 60 * 1000
+# How old (in seconds) the lists need to be for getting them again when
+# qutebrowser is started, so that starting it a couple of times in a row
+# doesn't download them every time.
+_STARTUP_UPDATE_MIN_AGE = 60 * 60
 
 
 def _possibly_show_missing_dependency_warning() -> None:
@@ -472,8 +476,13 @@ class BraveAdBlocker:
         ):
             message.info("Run :adblock-update to get adblock lists.")
 
-    def _lists_outdated(self) -> bool:
-        """Check whether the block lists are due for an automatic update."""
+    def _lists_outdated(self, *, startup: bool = False) -> bool:
+        """Check whether the block lists are due for an automatic update.
+
+        Args:
+            startup: Whether qutebrowser was just started, which is when we
+                     get the lists again even if they aren't that old yet.
+        """
         interval = config.val.content.blocking.adblock.update_interval
         if (
             not interval
@@ -492,7 +501,8 @@ class BraveAdBlocker:
         except OSError:
             logger.exception("Failed to get the age of the adblock cache")
             return False
-        return age >= interval * 24 * 60 * 60 or self._cache_lists_changed()
+        max_age = _STARTUP_UPDATE_MIN_AGE if startup else interval * 24 * 60 * 60
+        return age >= max_age or self._cache_lists_changed()
 
     def _configured_lists(self) -> dict[str, list[str]]:
         """Get the URLs of the block lists to use, and which ones we trust."""
@@ -525,22 +535,31 @@ class BraveAdBlocker:
             return False
         return cached != self._configured_lists()
 
-    def auto_update(self) -> None:
-        """Update the block lists in the background if they are outdated."""
-        if self._update_running or not self._lists_outdated():
+    def auto_update(self, *, startup: bool = False) -> None:
+        """Update the block lists in the background if they are outdated.
+
+        Args:
+            startup: See _lists_outdated().
+        """
+        if self._update_running or not self._lists_outdated(startup=startup):
             return
         self.adblock_update(quiet=True)
 
     def start_auto_update(self) -> None:
-        """Check for outdated block lists soon, and then regularly."""
+        """Update the block lists soon, and then whenever they are outdated.
+
+        This is called once when qutebrowser starts, not for every window.
+        """
         startup_timer = usertypes.Timer(name='adblock-update-startup')
         startup_timer.setSingleShot(True)
         startup_timer.setInterval(_AUTO_UPDATE_STARTUP_DELAY)
         regular_timer = usertypes.Timer(name='adblock-update-regular')
         regular_timer.setInterval(_AUTO_UPDATE_CHECK_INTERVAL)
         self._auto_update_timers = [startup_timer, regular_timer]
+        startup_timer.timeout.connect(
+            functools.partial(self.auto_update, startup=True))
+        regular_timer.timeout.connect(self.auto_update)
         for timer in self._auto_update_timers:
-            timer.timeout.connect(self.auto_update)
             timer.start()
 
     def adblock_update(self, *, quiet: bool = False) -> blockutils.BlocklistDownloads:

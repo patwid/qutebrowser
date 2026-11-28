@@ -1876,7 +1876,7 @@ Default:
 [[content.blocking.adblock.update_interval]]
 === content.blocking.adblock.update_interval
 After how many days the lists in `content.blocking.adblock.lists` are downloaded again in the background.
-Sites keep changing how they show ads and detect blockers, and the lists of uBlock Origin follow within hours.
+Apart from that, they are downloaded whenever qutebrowser is started (unless that was done within the last hour), as sites keep changing how they show ads and detect blockers, and the lists of uBlock Origin follow within hours. Thus, this setting is about how long qutebrowser can keep running with the same lists.
 With 0, they are only updated via `:adblock-update`.
 
 Type: <<types,Int>>
