@@ -417,8 +417,9 @@ class FakeRequest(interceptor.Request):
 
     def redirect(self, url, *, ignore_unsupported=False):
         if not self._redirectable:
-            assert ignore_unsupported
-            return
+            if ignore_unsupported:
+                return
+            raise interceptor.RedirectException("Not redirectable")
         self.redirected_to = url
 
 
@@ -430,6 +431,10 @@ class TestFilterRequest:
         ||ads.example^
         ||tracker.example^$removeparam=utm_source
         $removeparam=fbclid
+        ||gpt.example/gpt.js$script,redirect=googletagservices_gpt.js
+        ||gpt.example/pixel$redirect=1x1.gif
+        ||gpt.example/page$document,redirect=noop.html
+        ||gpt.example/unknown.js$script,redirect=no-such-resource.js
     """
 
     @pytest.fixture(autouse=True)
@@ -479,6 +484,74 @@ class TestFilterRequest:
         """A request which can't be redirected (e.g. a POST) is left alone."""
         request = FakeRequest(
             "https://other.example/?fbclid=1", redirectable=False)
+        ad_blocker.filter_request(request)
+        assert not request.is_blocked
+
+    def test_redirect(self, ad_blocker):
+        """A $redirect rule replaces the request by a resource of ours."""
+        request = FakeRequest(
+            "https://gpt.example/gpt.js", resource_type=ResourceType.script)
+        ad_blocker.filter_request(request)
+        assert not request.is_blocked
+
+        url = request.redirected_to
+        assert url.scheme() == braveadblock.REDIRECT_SCHEME
+        mimetype, data = ad_blocker.take_redirect(url)
+        assert mimetype == "application/javascript"
+        assert b"googletag" in data
+
+        # The URL only works once
+        assert ad_blocker.take_redirect(url) is None
+
+    def test_redirect_unique(self, ad_blocker):
+        urls = set()
+        for _ in range(2):
+            request = FakeRequest("https://gpt.example/pixel",
+                                  resource_type=ResourceType.image)
+            ad_blocker.filter_request(request)
+            urls.add(request.redirected_to)
+        assert len(urls) == 2
+        for url in urls:
+            mimetype, data = ad_blocker.take_redirect(url)
+            assert mimetype == "image/gif"
+            assert data.startswith(b"GIF89a")
+
+    @pytest.mark.parametrize("url, kwargs", [
+        # Can't be redirected (e.g. a POST)
+        ("https://gpt.example/pixel", {"redirectable": False}),
+        # Would be shown as the page
+        ("https://gpt.example/page",
+         {"resource_type": ResourceType.main_frame}),
+        ("https://gpt.example/unknown.js",
+         {"resource_type": ResourceType.script}),
+    ])
+    def test_redirect_impossible(self, ad_blocker, url, kwargs):
+        """If we can't redirect a request, it's blocked."""
+        request = FakeRequest(url, **kwargs)
+        ad_blocker.filter_request(request)
+        assert request.is_blocked
+        assert request.redirected_to is None
+        assert not ad_blocker._pending_redirects
+
+    def test_redirect_pending_limit(self, ad_blocker, monkeypatch):
+        monkeypatch.setattr(braveadblock, "_MAX_PENDING_REDIRECTS", 2)
+        urls = []
+        for _ in range(3):
+            request = FakeRequest("https://gpt.example/pixel")
+            ad_blocker.filter_request(request)
+            urls.append(request.redirected_to)
+        assert ad_blocker.take_redirect(urls[0]) is None
+        assert ad_blocker.take_redirect(urls[1]) is not None
+        assert ad_blocker.take_redirect(urls[2]) is not None
+
+    @pytest.mark.parametrize("url", [
+        "https://example.com/x", "qute-adblock:nope", "qute-adblock:"])
+    def test_take_redirect_unknown(self, ad_blocker, url):
+        assert ad_blocker.take_redirect(QUrl(url)) is None
+
+    def test_redirected_request_untouched(self, ad_blocker):
+        """The request we redirected to isn't filtered again."""
+        request = FakeRequest("qute-adblock:ads.example")
         ad_blocker.filter_request(request)
         assert not request.is_blocked
 

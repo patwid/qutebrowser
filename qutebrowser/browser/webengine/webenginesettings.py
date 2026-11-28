@@ -20,7 +20,7 @@ from qutebrowser.qt.widgets import QApplication
 from qutebrowser.qt.webenginecore import QWebEngineSettings, QWebEngineProfile
 
 from qutebrowser.browser import history
-from qutebrowser.browser.webengine import (webenginequtescheme, cookies,
+from qutebrowser.browser.webengine import (webenginequtescheme, adblockredirect, cookies,
                                            webenginedownloads, notification)
 from qutebrowser.config import config, websettings
 from qutebrowser.config.websettings import AttributeInfo as Attr
@@ -39,6 +39,7 @@ _global_settings = cast('WebEngineSettings', None)
 parsed_user_agent: websettings.UserAgent | None = None
 
 _qute_scheme_handler = cast(webenginequtescheme.QuteSchemeHandler, None)
+_adblock_redirect_handler = cast(adblockredirect.AdblockRedirectHandler, None)
 _req_interceptor = cast('interceptor.RequestInterceptor', None)
 _download_manager = cast(webenginedownloads.DownloadManager, None)
 
@@ -459,6 +460,7 @@ def _init_profile(profile: QWebEngineProfile) -> None:
     profile.setter.init_profile()  # type: ignore[attr-defined]
 
     _qute_scheme_handler.install(profile)
+    _adblock_redirect_handler.install(profile)
     _req_interceptor.install(profile)
     _download_manager.install(profile)
     cookies.install_filter(profile)
@@ -650,6 +652,7 @@ def _init_default_settings():
 def init():
     """Initialize the global QWebSettings."""
     webenginequtescheme.init()
+    adblockredirect.init()
 
     # For some reason we need to keep a reference, otherwise the scheme handler
     # won't work...
@@ -658,6 +661,9 @@ def init():
     app = QApplication.instance()
     log.init.debug("Initializing qute://* handler...")
     _qute_scheme_handler = webenginequtescheme.QuteSchemeHandler(parent=app)
+
+    global _adblock_redirect_handler
+    _adblock_redirect_handler = adblockredirect.AdblockRedirectHandler(parent=app)
 
     global _req_interceptor
     log.init.debug("Initializing request interceptor...")

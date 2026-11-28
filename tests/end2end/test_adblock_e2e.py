@@ -151,6 +151,33 @@ def test_scriptlets_other_page(quteproc, cosmetic_rules):
 
 
 @needs_adblock_lib
+def test_redirect(quteproc, cosmetic_rules):
+    """$redirect rules replace requests, unnoticed by the page."""
+    quteproc.open_path('data/blocking/redirect.html')
+    quteproc.wait_for_js('redirect results shown')
+    content = quteproc.get_content()
+
+    assert 'redirected: loaded' in content
+    assert 'real script: false' in content
+    assert 'api: object' in content
+    assert 'data: {}' in content
+    assert 'reuse: 403' in content
+    assert 'blocked: failed' in content
+
+
+@needs_adblock_lib
+def test_redirect_disabled(quteproc, cosmetic_rules):
+    quteproc.set_setting('content.blocking.enabled', 'false')
+    quteproc.open_path('data/blocking/redirect.html')
+    quteproc.wait_for_js('redirect results shown')
+    content = quteproc.get_content()
+
+    assert 'real script: true' in content
+    assert 'data: {"real": true}' in content
+    assert 'blocked: loaded' in content
+
+
+@needs_adblock_lib
 def test_removeparam(quteproc, cosmetic_rules, server):
     quteproc.open_path('data/hello.txt?qute_tracking=abc&page=2', wait=False)
     quteproc.wait_for_load_finished('data/hello.txt?page=2')

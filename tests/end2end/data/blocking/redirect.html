@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <meta charset="utf-8">
+        <!-- A page which only loads things from itself -->
+        <meta http-equiv="Content-Security-Policy"
+              content="default-src 'self'; script-src 'self' 'unsafe-inline'">
+        <title>Redirects</title>
+        <script>
+            // What a page checking for an adblocker might do.
+            const results = [];
+            const pending = [];
+
+            function load_script(name) {
+                pending.push(new Promise((resolve) => {
+                    const script = document.createElement("script");
+                    script.onload = () => resolve(`${name}: loaded`);
+                    script.onerror = () => resolve(`${name}: failed`);
+                    script.src = `${name}.js`;
+                    document.head.appendChild(script);
+                }).then((result) => results.push(result)));
+            }
+
+            load_script("redirected");
+            load_script("blocked");
+
+            pending.push(fetch("redirected.json").then(async (response) => {
+                results.push(`data: ${(await response.text()).trim()}`);
+                // The URL we got redirected to isn't usable by the page.
+                try {
+                    const again = await fetch(response.url);
+                    results.push(`reuse: ${again.status}`);
+                } catch (err) {
+                    results.push("reuse: failed");
+                }
+            }, () => results.push("data: failed")));
+
+            Promise.all(pending).then(() => {
+                results.push(`real script: ${window.quteRealAdScript === true}`);
+                results.push(`api: ${typeof window.googletag}`);
+                for (const result of results) {
+                    const elem = document.createElement("p");
+                    elem.textContent = result;
+                    document.body.appendChild(elem);
+                }
+                console.log("redirect results shown");
+            });
+        </script>
+    </head>
+    <body>
+    </body>
+</html>
