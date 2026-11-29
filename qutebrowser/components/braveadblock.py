@@ -19,7 +19,7 @@ import functools
 import dataclasses
 from typing import Any, Optional, IO
 
-from qutebrowser.qt.core import QUrl
+from qutebrowser.qt.core import QUrl, QLocale
 
 from qutebrowser.api import (
     hook,
@@ -61,6 +61,51 @@ _FRAME_SETTINGS = {
     "cosmetic": "content.blocking.adblock.hide_elements",
     "generic": "content.blocking.adblock.hide_elements",
 }
+
+# How many lists a single update gets via !#include directives at most.
+_MAX_INCLUDES = 50
+
+# The lists uBlock Origin adds for users of certain languages (from its
+# assets.json), as language codes followed by the URL.
+_REGIONAL_LISTS = [
+    ("sq", "https://raw.githubusercontent.com/AnXh3L0/blocklist/master/albanian-easylist-addition/Albania.txt"),
+    ("ar kab", "https://easylist-downloads.adblockplus.org/Liste_AR.txt"),
+    ("bg mk", "https://stanev.org/abp/adblock_bg.txt"),
+    ("ug zh", "https://filters.adtidy.org/extension/ublock/filters/224.txt"),
+    ("cs sk", "https://raw.githubusercontent.com/tomasko126/easylistczechandslovak/master/filters.txt"),
+    ("de dsb hsb lb rm", "https://easylist.to/easylistgermany/easylistgermany.txt"),
+    ("et", "https://ubo-et.lepik.io/list.txt"),
+    ("fi", "https://raw.githubusercontent.com/finnish-easylist-addition/finnish-easylist-addition/gh-pages/Finland_adb.txt"),
+    ("ar br ff fr kab lb oc son", "https://filters.adtidy.org/extension/ublock/filters/16.txt"),
+    ("el", "https://www.void.gr/kargig/void-gr-filters.txt"),
+    ("bs hr sr", "https://raw.githubusercontent.com/DandelionSprout/adfilt/master/SerboCroatianList.txt"),
+    ("hu", "https://cdn.jsdelivr.net/gh/hufilter/hufilter@gh-pages/hufilter-ublock.txt"),
+    ("id ms", "https://raw.githubusercontent.com/ABPindo/indonesianadblockrules/master/subscriptions/abpindo.txt"),
+    ("as bn gu hi kn ml mr ne pa sat si ta te", "https://easylist-downloads.adblockplus.org/indianlist.txt"),
+    ("fa ps tg", "https://raw.githubusercontent.com/PersianBlocker/PersianBlocker/main/PersianBlocker.txt"),
+    ("is", "https://raw.githubusercontent.com/brave/adblock-lists/master/custom/is.txt"),
+    ("he", "https://raw.githubusercontent.com/easylist/EasyListHebrew/master/EasyListHebrew.txt"),
+    ("fur it lij sc", "https://easylist-downloads.adblockplus.org/easylistitaly.txt"),
+    ("ja", "https://filters.adtidy.org/extension/ublock/filters/7.txt"),
+    ("ko", "https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-classic.txt"),
+    ("lt", "https://raw.githubusercontent.com/EasyList-Lithuania/easylist_lithuania/master/easylistlithuania.txt"),
+    ("lv", "https://raw.githubusercontent.com/Latvian-List/adblock-latvian/master/lists/latvian-list.txt"),
+    ("mk", "https://raw.githubusercontent.com/DeepSpaceHarbor/Macedonian-adBlock-Filters/master/Filters"),
+    ("af fy nl", "https://filters.adtidy.org/extension/ublock/filters/8.txt"),
+    ("nb nn no da is", "https://raw.githubusercontent.com/DandelionSprout/adfilt/master/NorwegianList.txt"),
+    ("szl pl", "https://raw.githubusercontent.com/MajkiIT/polish-ads-filter/master/polish-adblock-filters/adblock.txt"),
+    ("szl pl", "https://hole.cert.pl/domains/v2/domains_ublock.txt"),
+    ("ro", "https://raw.githubusercontent.com/tcptomato/ROad-Block/master/road-block-filters-light.txt"),
+    ("be kk tt ru uz", "https://raw.githubusercontent.com/easylist/ruadlist/master/RuAdList-uBO.txt"),
+    ("an ast ca cak es eu gl gn trs quz", "https://easylist-downloads.adblockplus.org/easylistspanish.txt"),
+    ("an ast ca cak es eu gl gn trs pt quz", "https://filters.adtidy.org/extension/ublock/filters/9.txt"),
+    ("sl", "https://raw.githubusercontent.com/betterwebleon/slovenian-list/master/filters.txt"),
+    ("sv", "https://raw.githubusercontent.com/lassekongo83/Frellwits-filter-lists/master/Frellwits-Swedish-Filter.txt"),
+    ("th", "https://raw.githubusercontent.com/easylist-thailand/easylist-thailand/master/subscription/easylist-thailand.txt"),
+    ("tr", "https://filters.adtidy.org/extension/ublock/filters/13.txt"),
+    ("uk", "https://filters.adtidy.org/extension/ublock/filters/23.txt"),
+    ("vi", "https://raw.githubusercontent.com/abpvn/abpvn/master/filter/abpvn_ublock.txt"),
+]
 
 # What the engine ends the JavaScript for a page with: The scriptlets (which
 # are functions defined before) being called, with strings as arguments.
@@ -556,12 +601,39 @@ class BraveAdBlocker:
         max_age = _STARTUP_UPDATE_MIN_AGE if startup else interval * 24 * 60 * 60
         return age >= max_age or self._cache_lists_changed()
 
+    def _languages(self) -> set[str]:
+        """Get the languages the user reads, as lower-case language codes."""
+        tags = list(QLocale.system().uiLanguages())
+        accepted = config.val.content.headers.accept_language
+        if accepted:
+            # e.g. "de-CH,de;q=0.9,en;q=0.8"
+            tags += [part.partition(";")[0] for part in accepted.split(",")]
+        languages = {
+            re.split("[-_]", tag.strip())[0].lower() for tag in tags}
+        languages.discard("")
+        return languages
+
+    def _list_urls(self) -> list[QUrl]:
+        """Get the URLs of the block lists to use.
+
+        Apart from the configured ones, those are the lists for the languages
+        of the user, as sites in other languages than English are mostly
+        covered by lists of their own.
+        """
+        urls = list(config.val.content.blocking.adblock.lists or [])
+        if not urls or not config.val.content.blocking.adblock.regional_lists:
+            return urls
+
+        languages = self._languages()
+        for codes, urlstr in _REGIONAL_LISTS:
+            url = QUrl(urlstr)
+            if languages.intersection(codes.split()) and url not in urls:
+                urls.append(url)
+        return urls
+
     def _configured_lists(self) -> dict[str, list[str]]:
         """Get the URLs of the block lists to use, and which ones we trust."""
-        lists = [
-            url.toString()
-            for url in config.val.content.blocking.adblock.lists or []
-        ]
+        lists = [url.toString() for url in self._list_urls()]
         trusted = {
             url.toString()
             for url in config.val.content.blocking.adblock.trusted_lists or []
@@ -624,16 +696,22 @@ class BraveAdBlocker:
         logger.info("Downloading adblock filter lists...")
         self._update_running = True
 
-        # By the URL of the list. More than one for a local directory.
+        # By the URL of the list. More than one for a local directory, or a
+        # list with other lists as a part of it.
         texts: dict[str, list[str]] = {}
-        dl = blockutils.BlocklistDownloads(config.val.content.blocking.adblock.lists)
+        # The URLs of those other lists we're waiting for, with the URL of
+        # the list they are a part of.
+        includes: dict[str, str] = {}
+        dl = blockutils.BlocklistDownloads(self._list_urls())
         dl.list_downloaded.connect(
-            functools.partial(self._on_download_finished, texts=texts)
+            functools.partial(self._on_download_finished, texts=texts,
+                              includes=includes, seen_includes=set(),
+                              downloads=dl)
         )
         dl.all_downloads_finished.connect(
             functools.partial(self._on_lists_downloaded, texts=texts,
-                              downloads=dl, lists=self._configured_lists(),
-                              quiet=quiet)
+                              includes=includes, downloads=dl,
+                              lists=self._configured_lists(), quiet=quiet)
         )
         dl.initiate()
         return dl
@@ -669,10 +747,47 @@ class BraveAdBlocker:
             # We just won't have them when a download fails.
             logger.exception("Failed to keep copies of the adblock lists")
 
+    def _use_previous_lists(
+        self,
+        texts: dict[str, list[str]],
+        includes: dict[str, str],
+        lists: dict[str, list[str]],
+        quiet: bool,
+    ) -> list[str] | None:
+        """Add what we got the last time for lists which could not be read.
+
+        Return:
+            The URLs of the lists which could not be read, None if that's all
+            of them.
+        """
+        def warn(text: str) -> None:
+            if quiet:
+                logger.warning(text)
+            else:
+                message.error(text)
+
+        # A list we only got a part of is as good as one we didn't get.
+        for url in includes.values():
+            texts.pop(url, None)
+        failed = [url for url in lists["lists"] if url not in texts]
+        if len(failed) == len(lists["lists"]):
+            warn("braveadblock: None of the block lists could be read, "
+                 "keeping the existing filters.")
+            return None
+
+        for url in failed:
+            previous = self._read_list_copy(url)
+            if previous is not None:
+                texts[url] = [previous]
+        warn(f"braveadblock: {len(failed)} block list(s) could not be read, "
+             "using what we got for them the last time (if anything).")
+        return failed
+
     def _on_lists_downloaded(
         self,
         done_count: int,
         texts: dict[str, list[str]],
+        includes: dict[str, str],
         downloads: blockutils.BlocklistDownloads,
         lists: dict[str, list[str]],
         quiet: bool,
@@ -686,29 +801,11 @@ class BraveAdBlocker:
         """
         self._update_running = False
 
-        failed = []
+        failed: list[str] | None = []
         if downloads.failed_count:
-            failed = [url for url in lists["lists"] if url not in texts]
-            if len(failed) == len(lists["lists"]):
-                text = ("braveadblock: None of the block lists could be read, "
-                        "keeping the existing filters.")
-                if quiet:
-                    logger.warning(text)
-                else:
-                    message.error(text)
+            failed = self._use_previous_lists(texts, includes, lists, quiet)
+            if failed is None:
                 return
-
-            for url in failed:
-                previous = self._read_list_copy(url)
-                if previous is not None:
-                    texts[url] = [previous]
-            text = (f"braveadblock: {len(failed)} block list(s) could not be "
-                    "read, using what we got for them the last time (if "
-                    "anything).")
-            if quiet:
-                logger.warning(text)
-            else:
-                message.error(text)
 
         filter_set = qute_adblock.FilterSet()
         for url in lists["lists"]:
@@ -748,23 +845,60 @@ class BraveAdBlocker:
             shutil.rmtree(self._lists_dir, ignore_errors=True)
 
     def _on_download_finished(
-        self, url: QUrl, fileobj: IO[bytes], texts: dict[str, list[str]]
+        self,
+        url: QUrl,
+        fileobj: IO[bytes],
+        texts: dict[str, list[str]],
+        includes: dict[str, str],
+        seen_includes: set[str],
+        downloads: blockutils.BlocklistDownloads,
     ) -> None:
         """When a blocklist download finishes, remember its text.
+
+        If the list wants other lists to be a part of it (!#include), those
+        are downloaded too.
 
         Arguments:
             url: The URL of the list.
             fileobj: The finished download's contents.
             texts: Where to add the text.
+            includes: The lists which are part of another one we are waiting
+                      for, see adblock_update().
+            seen_includes: All URLs which were ever in there.
+            downloads: What to download more lists with.
         """
+        urlstr = url.toString()
+        # The list this is a part of, if it's not one of our lists.
+        root = includes.pop(urlstr, urlstr)
+
         fileobj.seek(0)
         try:
             with io.TextIOWrapper(fileobj, encoding="utf-8") as text_io:
                 text = text_io.read()
         except UnicodeDecodeError:
             message.info("braveadblock: Block list is not valid utf-8")
-        else:
-            texts.setdefault(url.toString(), []).append(text)
+            return
+        texts.setdefault(root, []).append(text)
+
+        if url.isLocalFile() and pathlib.Path(url.toLocalFile()).is_dir():
+            # We don't know which file of the directory this is.
+            return
+        for path in qute_adblock.includes(text):
+            # Like uBlock Origin, only what's next to (or below) the list.
+            relative = QUrl(path)
+            if (
+                not relative.isValid()
+                or not relative.isRelative()
+                or path.startswith("/")
+                or ".." in path
+            ):
+                continue
+            include = url.resolved(relative).toString()
+            if include in seen_includes or len(seen_includes) >= _MAX_INCLUDES:
+                continue
+            seen_includes.add(include)
+            includes[include] = root
+            downloads.add_url(QUrl(include))
 
 
 @hook.config_changed("content.blocking.adblock.lists")

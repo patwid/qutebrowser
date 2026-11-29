@@ -13,6 +13,7 @@ from qute_adblock._native import (  # pylint: disable=no-name-in-module
     Engine,
     FilterSet,
     UrlSpecificResources,
+    includes,
 )
 
 __all__ = [
@@ -22,6 +23,7 @@ __all__ = [
     "Engine",
     "FilterSet",
     "UrlSpecificResources",
+    "includes",
     "scriptlets",
 ]
 

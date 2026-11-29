@@ -86,3 +86,29 @@ def test_blocklist_dl_urls(qtbot, pretend_blocklists):
     # For the files of a directory, it's the one of the directory.
     assert len(seen) == 11
     assert {url for url, _text in seen[1:]} == {directory_url}
+
+
+def test_blocklist_dl_add_url(qtbot, pretend_blocklists):
+    """More URLs can be added while handling a finished download."""
+    urls, _directory = pretend_blocklists
+    seen = []
+    finished = []
+
+    dl = blockutils.BlocklistDownloads([QUrl(urls[0])])
+
+    def on_list_downloaded(url: QUrl, _fileobj: IO[bytes]) -> None:
+        seen.append(url)
+        if len(seen) < 3:
+            dl.add_url(QUrl(urls[len(seen)]))
+
+    dl.list_downloaded.connect(on_list_downloaded)
+    dl.all_downloads_finished.connect(finished.append)
+
+    with pytest.raises(ValueError, match="not running"):
+        dl.add_url(QUrl(urls[1]))
+    dl.initiate()
+
+    assert seen == [QUrl(url) for url in urls[:3]]
+    assert finished == [3]
+    with pytest.raises(ValueError, match="not running"):
+        dl.add_url(QUrl(urls[4]))
