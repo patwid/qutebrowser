@@ -17,7 +17,8 @@ handled here. See BraveAdBlocker.take_redirect() for what makes sure pages
 can't use those URLs on their own.
 
 Apart from that, our JavaScript running in frames gets the rules for them
-this way, see cosmetic.frame_response().
+this way (see cosmetic.frame_response()), and so does the page getting the
+resources of uBlock Origin for us (see adblockresources).
 """
 
 from qutebrowser.qt.core import QBuffer, QIODevice, QByteArray, QUrl
@@ -26,7 +27,7 @@ from qutebrowser.qt.webenginecore import (QWebEngineUrlSchemeHandler,
                                           QWebEngineUrlScheme,
                                           QWebEngineProfile)
 
-from qutebrowser.browser.webengine import cosmetic
+from qutebrowser.browser.webengine import cosmetic, adblockresources
 from qutebrowser.components import braveadblock
 from qutebrowser.utils import log
 
@@ -43,6 +44,9 @@ class AdblockRedirectHandler(QWebEngineUrlSchemeHandler):
 
     def requestStarted(self, job: QWebEngineUrlRequestJob) -> None:
         """Answer a request with the resource it was redirected to."""
+        if job.requestMethod() == b'GET' and adblockresources.handle_request(job):
+            return
+
         blocker = braveadblock.ad_blocker
         resource = None
         if blocker is not None and job.requestMethod() == b'GET':

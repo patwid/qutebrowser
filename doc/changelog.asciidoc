@@ -118,6 +118,10 @@ Changed
   * Procedural cosmetic rules (`:has-text()`, `:upward()`, `:matches-css()`,
     `:xpath()`, `:remove()`, `:remove-attr()`, ...) and rules using `:has()`
     are applied, instead of being ignored.
+  * The scriptlets and redirect resources of uBlock Origin are downloaded
+    from its sources along with the adblock lists, so that rules using new
+    ones work. Where from can be set via the new
+    `content.blocking.adblock.ublock_url` setting.
   * The scriptlets of uBlock Origin (`##+js(...)` rules) are run on the pages
     they are for. This can be turned off via the new
     `content.blocking.adblock.scriptlets` setting. Scriptlets uBlock Origin

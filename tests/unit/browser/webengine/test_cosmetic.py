@@ -15,6 +15,8 @@ from qutebrowser.qt.core import QUrl
 from qutebrowser.browser.webengine import cosmetic
 from qutebrowser.components import braveadblock
 
+from helpers import testutils
+
 
 PROCEDURAL = {
     "selector": [
@@ -177,8 +179,7 @@ def test_js_code_frame_url(qapp):
 
 
 def test_frame_scriptlets_code():
-    pytest.importorskip("qute_adblock")
-    code = cosmetic.frame_scriptlets_code()
+    code = cosmetic.frame_scriptlets_code(testutils.adblock_resources())
     url = f'"qute-adblock:frame/{braveadblock.FRAME_TOKEN}/scriptlets"'
     assert f'"GET", {url} + "?" + encodeURIComponent(' in code
     assert "function add_csp(" in code
@@ -193,13 +194,11 @@ def test_frame_scriptlets_code():
     assert "googletag" not in code
 
 
-def test_frame_scriptlets_code_none(monkeypatch):
-    cosmetic.frame_scriptlets_code.cache_clear()
-    monkeypatch.setattr(cosmetic, "qute_adblock", None)
-    try:
-        assert cosmetic.frame_scriptlets_code() is None
-    finally:
-        cosmetic.frame_scriptlets_code.cache_clear()
+def test_frame_scriptlets_code_no_resources():
+    """Frames still need to ask, for what $csp rules add to their policy."""
+    code = cosmetic.frame_scriptlets_code(None)
+    assert "function add_csp(" in code
+    assert "const scriptlets = {};" in code
 
 
 def test_frame_response_scriptlets(blocker):

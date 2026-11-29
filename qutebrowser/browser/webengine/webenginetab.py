@@ -861,6 +861,7 @@ class _WebEngineScripts(QObject):
         self._tab = tab
         self._widget = cast(webview.WebEngineView, None)
         self._cosmetic_bridge = cosmetic.CosmeticBridge(parent=self)
+        self._frame_scriptlets_version = None
 
     def connect_signals(self):
         """Connect signals to our private slots."""
@@ -914,6 +915,24 @@ class _WebEngineScripts(QObject):
         for script in scripts.find(f'_qute_{name}'):
             scripts.remove(script)
 
+    def _update_frame_scriptlets(self):
+        """Set the script running adblock scriptlets in frames.
+
+        It comes with all scriptlets the adblocker has, which change when the
+        adblock lists are updated.
+        """
+        blocker = braveadblock.ad_blocker
+        if blocker is None:
+            return
+        if self._frame_scriptlets_version == blocker.resources_version:
+            return
+        self._frame_scriptlets_version = blocker.resources_version
+        self._remove_js('frame-scriptlets')
+        self._inject_js('frame-scriptlets',
+                        cosmetic.frame_scriptlets_code(blocker.resources),
+                        world=QWebEngineScript.ScriptWorldId.MainWorld,
+                        subframes=True)
+
     def update_scriptlets(self, url):
         """Set the adblock scriptlets for a navigation to the given URL.
 
@@ -921,6 +940,8 @@ class _WebEngineScripts(QObject):
         the world of the page. Scripts set when a navigation is requested
         still apply to the document it results in.
         """
+        self._update_frame_scriptlets()
+
         self._remove_js('scriptlets')
         code = cosmetic.scriptlets_code(url)
         if code is not None:
@@ -946,11 +967,7 @@ class _WebEngineScripts(QObject):
 
         self._cosmetic_bridge.install(self._widget.page())
         self._inject_js('cosmetic', cosmetic.js_code(), subframes=True)
-        frame_scriptlets = cosmetic.frame_scriptlets_code()
-        if frame_scriptlets is not None:
-            self._inject_js('frame-scriptlets', frame_scriptlets,
-                            world=QWebEngineScript.ScriptWorldId.MainWorld,
-                            subframes=True)
+        self._update_frame_scriptlets()
 
         self._inject_site_specific_quirks()
 

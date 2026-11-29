@@ -138,6 +138,7 @@
 |<<content.blocking.adblock.regional_lists,content.blocking.adblock.regional_lists>>|Use the adblock lists for your languages in addition to `content.blocking.adblock.lists`.
 |<<content.blocking.adblock.scriptlets,content.blocking.adblock.scriptlets>>|Run the scriptlets requested by the lists in `content.blocking.adblock.lists`.
 |<<content.blocking.adblock.trusted_lists,content.blocking.adblock.trusted_lists>>|The lists in `content.blocking.adblock.lists` which may use every scriptlet.
+|<<content.blocking.adblock.ublock_url,content.blocking.adblock.ublock_url>>|Where to get the scriptlets and redirect resources of uBlock Origin from.
 |<<content.blocking.adblock.update_interval,content.blocking.adblock.update_interval>>|After how many days the lists in `content.blocking.adblock.lists` are downloaded again in the background.
 |<<content.blocking.enabled,content.blocking.enabled>>|Enable the ad blocker
 |<<content.blocking.whitelist,content.blocking.whitelist>>|A list of patterns that should always be loaded, despite being blocked by the ad blocker.
@@ -1888,6 +1889,17 @@ Default:
 - +pass:[https://ublockorigin.github.io/uAssetsCDN/filters/privacy.min.txt]+
 - +pass:[https://ublockorigin.github.io/uAssetsCDN/filters/quick-fixes.min.txt]+
 - +pass:[https://ublockorigin.github.io/uAssetsCDN/filters/unbreak.min.txt]+
+
+[[content.blocking.adblock.ublock_url]]
+=== content.blocking.adblock.ublock_url
+Where to get the scriptlets and redirect resources of uBlock Origin from.
+Rules in the adblock lists can run scriptlets on pages (see `content.blocking.adblock.scriptlets`) and replace requests by harmless resources. Both are part of uBlock Origin rather than of the lists, and the lists start to use new ones soon after uBlock Origin got them. Thus, they are taken from its sources whenever the lists are updated.
+This is the URL of the root of those sources, by default the current state of uBlock Origin on GitHub. The scriptlets are code running in the pages you visit, so this needs to be a source you trust. `https://raw.githubusercontent.com/brave/uBlock/master/` is the copy Brave uses, which follows the original with some delay. A local checkout (`file:///...`) works too.
+If unset, rules using scriptlets have no effect, and requests are blocked instead of being replaced.
+
+Type: <<types,Url>>
+
+Default: +pass:[https://raw.githubusercontent.com/gorhill/uBlock/master/]+
 
 [[content.blocking.adblock.update_interval]]
 === content.blocking.adblock.update_interval

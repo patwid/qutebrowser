@@ -35,11 +35,6 @@ from qutebrowser.qt.webenginecore import QWebEnginePage, QWebEngineScript
 from qutebrowser.components import braveadblock
 from qutebrowser.utils import log, resources, javascript
 
-try:
-    import qute_adblock
-except ImportError:
-    qute_adblock = None  # type: ignore[assignment]
-
 # Limits for what we accept from a page, as class names and IDs are entirely
 # up to it.
 _MAX_NAMES = 10000
@@ -177,20 +172,18 @@ def js_code() -> str:
     )
 
 
-@functools.cache
-def frame_scriptlets_code() -> str | None:
+@functools.lru_cache(maxsize=1)
+def frame_scriptlets_code(exported: str | None) -> str:
     """Get the JavaScript running scriptlets in frames, for the world of pages.
 
-    Return:
-        None if we don't have any scriptlets.
+    Args:
+        exported: The resources of the adblocker (as JSON), None if it doesn't
+                  have any. The code is still needed then, for what $csp rules
+                  add to the policy of a frame.
     """
-    scriptlets = None if qute_adblock is None else qute_adblock.scriptlets()
-    if scriptlets is None:
-        return None
-
     sources = []
     names = []
-    for resource in json.loads(scriptlets):
+    for resource in json.loads(exported or "[]"):
         if "dependencies" not in resource:
             # Not a scriptlet, but something requests are redirected to.
             continue

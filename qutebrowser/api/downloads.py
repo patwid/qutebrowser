@@ -14,10 +14,11 @@ from qutebrowser.misc import httpclient
 TempDownload = httpclient.Fetch
 
 
-def download_temp(url: QUrl) -> TempDownload:
+def download_temp(url: QUrl, *, quiet: bool = False) -> TempDownload:
     """Download the given URL into a file object.
 
-    The download is not saved to disk and not shown in the download bar.
+    The download is not saved to disk and not shown in the download bar. With
+    ``quiet``, there is no error message if it fails.
 
     Returns a ``TempDownload`` object, which triggers a ``finished`` signal
     when the download has finished::
@@ -35,4 +36,4 @@ def download_temp(url: QUrl) -> TempDownload:
                 print(download.fileobj.read())
                 download.fileobj.close()
     """
-    return httpclient.fetch(url)
+    return httpclient.fetch(url, quiet=quiet)

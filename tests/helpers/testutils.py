@@ -5,6 +5,8 @@
 """Various utilities used inside tests."""
 
 import io
+import json
+import base64
 import re
 import enum
 import gzip
@@ -383,3 +385,49 @@ def is_userns_restricted() -> bool | None:
         return None
 
     return proc.stdout.strip() == "1"
+
+
+def adblock_resources():
+    """Get some scriptlets and redirect resources for the adblock engine.
+
+    Those are what qutebrowser normally gets from uBlock Origin, as JSON. The
+    scriptlets have the names of real ones, but don't do anything.
+    """
+    def resource(name, content, *, mime="application/javascript",
+                 aliases=(), dependencies=None, trusted=False):
+        if isinstance(content, str):
+            content = content.encode("utf-8")
+        data = {
+            "name": name,
+            "aliases": list(aliases),
+            "kind": {"mime": mime},
+            "content": base64.b64encode(content).decode("ascii"),
+        }
+        if dependencies is not None:
+            # A scriptlet, rather than something to redirect requests to
+            data["dependencies"] = dependencies
+            data["permission"] = 1 if trusted else 0
+        return data
+
+    return json.dumps([
+        resource("safe-self.fn", "function safeSelf() { return {}; }",
+                 mime="fn/javascript", dependencies=[]),
+        resource("set-constant.js",
+                 "function setConstant(name, value) { safeSelf(); }",
+                 aliases=["set.js"], dependencies=["safe-self.fn"]),
+        resource("trusted-set-constant.js",
+                 "function trustedSetConstant(name, value) { safeSelf(); }",
+                 dependencies=["safe-self.fn"], trusted=True),
+        resource("trusted-set-cookie.js",
+                 "function trustedSetCookie(name, value) {}",
+                 dependencies=[], trusted=True),
+        resource("abort-on-property-read.js",
+                 "function abortOnPropertyRead(name) {}",
+                 aliases=["aopr.js"], dependencies=[]),
+        resource("prevent-setTimeout.js",
+                 "function preventSetTimeout(needle) {}",
+                 aliases=["no-setTimeout-if.js"], dependencies=[]),
+        resource("googletagservices_gpt.js", "window.googletag = {};",
+                 aliases=["googletagservices-gpt"]),
+        resource("1x1.gif", b"GIF89a\x01\x00\x01\x00", mime="image/gif"),
+    ])

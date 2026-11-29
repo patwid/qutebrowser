@@ -19,7 +19,7 @@ import functools
 import dataclasses
 from typing import Any, Optional, IO
 
-from qutebrowser.qt.core import QUrl, QLocale
+from qutebrowser.qt.core import QUrl, QLocale, QObject
 
 from qutebrowser.api import (
     hook,
@@ -206,6 +206,12 @@ class BraveAdBlocker:
                            built from.
         _lists_dir: The directory with the text of each list, to fall back
                     to when a list can't be downloaded.
+        _resources_path: The path of the file with the resources below.
+        resources: The scriptlets and redirect resources of uBlock Origin
+                   which rules can use (as JSON for the engine), None if we
+                   didn't get them yet.
+        resources_version: Changes whenever the resources do.
+        _resource_export: What's getting the resources, if that's running.
         _engine: Brave ad-blocking engine.
         _cache_unusable: Whether the cache file exists, but can't be used.
         _update_running: Whether the block lists are being downloaded.
@@ -219,6 +225,10 @@ class BraveAdBlocker:
         self._cache_path = data_dir / "adblock-cache.dat"
         self._cache_lists_path = data_dir / "adblock-cache-lists.json"
         self._lists_dir = data_dir / "adblock-lists"
+        self._resources_path = data_dir / "adblock-resources.json"
+        self.resources: str | None = None
+        self.resources_version = 0
+        self._resource_export: QObject | None = None
         self._cache_unusable = False
         self._update_running = False
         self._pending_redirects: dict[str, tuple[str, bytes]] = {}
@@ -230,12 +240,93 @@ class BraveAdBlocker:
     ) -> "qute_adblock.Engine":
         """Get an engine for the given filters, knowing the scriptlets."""
         engine = qute_adblock.Engine(filter_set)
-        scriptlets = qute_adblock.scriptlets()
-        if scriptlets is None:
-            logger.debug("qute_adblock was built without scriptlets")
-        else:
-            engine.use_resources(scriptlets)
+        if self.resources is not None:
+            engine.use_resources(self.resources)
         return engine
+
+    def _use_resources(self, exported: str) -> bool:
+        """Use the given resources (as JSON) from now on.
+
+        Return:
+            False if they are not usable.
+        """
+        try:
+            if not json.loads(exported):
+                return False
+            self._engine.use_resources(exported)
+        except ValueError as e:
+            logger.debug("Unusable adblock resources: %s", e)
+            return False
+        self.resources = exported
+        self.resources_version += 1
+        return True
+
+    def _read_resources(self) -> None:
+        """Get the resources from when we last got them."""
+        try:
+            exported = self._resources_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        except (OSError, UnicodeDecodeError) as e:
+            logger.error(f"Reading adblock resources failed: {e}")
+            return
+        if not self._use_resources(exported):
+            logger.error("Reading adblock resources failed: Invalid data")
+
+    def _resources_missing(self) -> bool:
+        """Check whether we should have resources, but don't."""
+        return (
+            self.resources is None
+            and config.val.content.blocking.adblock.ublock_url is not None
+        )
+
+    def _update_resources(self, *, quiet: bool) -> None:
+        """Get the resources of uBlock Origin, to go with the lists."""
+        url = config.val.content.blocking.adblock.ublock_url
+        if url is None or self._resource_export is not None:
+            return
+        try:
+            # pylint: disable=import-outside-toplevel
+            from qutebrowser.browser.webengine import (
+                adblockresources, webenginesettings)
+        except ImportError:
+            return
+        if webenginesettings.default_profile is None:
+            # Not initialized (yet)
+            return
+
+        export = adblockresources.ResourceExport(
+            url, webenginesettings.default_profile)
+        export.finished.connect(
+            functools.partial(self._on_resources_exported, quiet=quiet))
+        self._resource_export = export
+        export.start()
+
+    def _on_resources_exported(self, exported: str | None, quiet: bool) -> None:
+        """Use the resources we got. If we didn't, we keep what we have."""
+        if self._resource_export is not None:
+            self._resource_export.deleteLater()
+            self._resource_export = None
+
+        if exported is None or not self._use_resources(exported):
+            text = ("braveadblock: Getting the scriptlets of uBlock Origin "
+                    "failed, keeping the existing ones.")
+            if quiet:
+                logger.warning(text)
+            else:
+                message.error(text)
+            return
+
+        try:
+            self._resources_path.write_text(exported, encoding="utf-8")
+        except OSError as e:
+            # We still use them, but only until the next start.
+            message.error(f"Writing adblock resources failed: {e}")
+        text = "braveadblock: Scriptlets of uBlock Origin updated."
+        if quiet:
+            logger.info(text)
+        else:
+            message.info(text)
 
     def _check(
         self,
@@ -547,6 +638,8 @@ class BraveAdBlocker:
             logger.error("Failed to read adblock cache", exc_info=True)
             return
 
+        self._read_resources()
+
         if cache_exists:
             logger.debug("Loading cached adblock data: %s", self._cache_path)
             try:
@@ -588,7 +681,7 @@ class BraveAdBlocker:
             or not config.val.content.blocking.enabled
         ):
             return False
-        if self._cache_unusable:
+        if self._cache_unusable or self._resources_missing():
             return True
 
         try:
@@ -695,6 +788,8 @@ class BraveAdBlocker:
         """
         logger.info("Downloading adblock filter lists...")
         self._update_running = True
+        # What the rules of the lists can use is updated along with them.
+        self._update_resources(quiet=quiet)
 
         # By the URL of the list. More than one for a local directory, or a
         # list with other lists as a part of it.
@@ -702,7 +797,8 @@ class BraveAdBlocker:
         # The URLs of those other lists we're waiting for, with the URL of
         # the list they are a part of.
         includes: dict[str, str] = {}
-        dl = blockutils.BlocklistDownloads(self._list_urls())
+        # Without messages for every list, there is one about the outcome.
+        dl = blockutils.BlocklistDownloads(self._list_urls(), quiet=quiet)
         dl.list_downloaded.connect(
             functools.partial(self._on_download_finished, texts=texts,
                               includes=includes, seen_includes=set(),

@@ -586,7 +586,10 @@ class QuteProc(testprocess.Process):
         settings = [
             ('messages.timeout', '0'),
             ('auto_save.interval', '0'),
-            ('new_instance_open_target_window', 'last-opened')
+            ('new_instance_open_target_window', 'last-opened'),
+            # Updating the adblock lists shouldn't get anything from elsewhere
+            ('content.blocking.adblock.ublock_url', ''),
+            ('content.blocking.adblock.regional_lists', 'false'),
         ]
 
         for opt, value in settings:
