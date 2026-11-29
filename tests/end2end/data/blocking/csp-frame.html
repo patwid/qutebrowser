@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html>
+    <head>
+        <meta charset="utf-8">
+        <title>CSP in a frame</title>
+    </head>
+    <body>
+        <p id="result">waiting</p>
+        <script>
+            let ran = false;
+            window.addEventListener("message", () => {
+                ran = true;
+            });
+            const frame = document.createElement("iframe");
+            frame.addEventListener("load", () => {
+                // Messages sent while loading have arrived by then.
+                setTimeout(() => {
+                    document.getElementById("result").textContent =
+                        `frame inline script: ${ran ? "ran" : "blocked"}`;
+                    console.log("csp frame result shown");
+                }, 100);
+            });
+            frame.src = `http://127.0.0.1:${location.port}/data/blocking/csp.html`;
+            document.body.appendChild(frame);
+        </script>
+    </body>
+</html>

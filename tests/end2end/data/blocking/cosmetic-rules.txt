@@ -37,3 +37,5 @@ $removeparam=qute_tracking
 127.0.0.1##.frame-ad
 127.0.0.1##.frame-post:has-text(Sponsored)
 127.0.0.1##+js(set-constant, quteFrameAdsBlocked, false)
+! For csp.html
+/data/blocking/csp.html$csp=script-src 'self'

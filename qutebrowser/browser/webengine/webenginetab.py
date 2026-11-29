@@ -926,6 +926,12 @@ class _WebEngineScripts(QObject):
             self._inject_js('scriptlets', code,
                             world=QWebEngineScript.ScriptWorldId.MainWorld)
 
+        # The same goes for what $csp rules add to the policy of the page.
+        self._remove_js('csp')
+        code = cosmetic.csp_code(url)
+        if code is not None:
+            self._inject_js('csp', code)
+
     def init(self):
         """Initialize global qutebrowser JavaScript."""
         js_code = javascript.wrap_global(

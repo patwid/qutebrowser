@@ -8,6 +8,8 @@ import io
 import re
 import json
 import time
+import shutil
+import hashlib
 import base64
 import binascii
 import secrets
@@ -157,6 +159,8 @@ class BraveAdBlocker:
         _cache_path: The path of the adblock engine cache file
         _cache_lists_path: The path of the file with the lists the cache was
                            built from.
+        _lists_dir: The directory with the text of each list, to fall back
+                    to when a list can't be downloaded.
         _engine: Brave ad-blocking engine.
         _cache_unusable: Whether the cache file exists, but can't be used.
         _update_running: Whether the block lists are being downloaded.
@@ -169,6 +173,7 @@ class BraveAdBlocker:
         self._has_basedir = has_basedir
         self._cache_path = data_dir / "adblock-cache.dat"
         self._cache_lists_path = data_dir / "adblock-cache-lists.json"
+        self._lists_dir = data_dir / "adblock-lists"
         self._cache_unusable = False
         self._update_running = False
         self._pending_redirects: dict[str, tuple[str, bytes]] = {}
@@ -300,6 +305,30 @@ class BraveAdBlocker:
         if urlstr is None:
             return None
         return self._engine.url_cosmetic_resources(urlstr).injected_script or None
+
+    def csp(self, url: QUrl, *, frame: bool = False) -> str | None:
+        """Get what $csp rules add to the Content-Security-Policy of a page.
+
+        Args:
+            url: The URL of the page.
+            frame: Whether this is about a frame inside of a page.
+
+        Return:
+            None if there is nothing to add.
+        """
+        if (
+            not url.isValid()
+            or url.scheme() not in ["http", "https"]
+            or not config.get("content.blocking.enabled", url=url)
+            or blockutils.is_whitelisted_url(url)
+        ):
+            return None
+        urlstr = url.toString()
+        try:
+            return self._engine.csp_directives(
+                urlstr, urlstr, "sub_frame" if frame else "main_frame")
+        except ValueError:
+            return None
 
     def scriptlet_calls(self, url: QUrl) -> list[list[str]]:
         """Get the scriptlets to run on the page with the given URL.
@@ -533,7 +562,7 @@ class BraveAdBlocker:
         except (OSError, ValueError):
             logger.exception("Failed to read the lists of the adblock cache")
             return False
-        return cached != self._configured_lists()
+        return cached != {**self._configured_lists(), "failed": []}
 
     def auto_update(self, *, startup: bool = False) -> None:
         """Update the block lists in the background if they are outdated.
@@ -572,49 +601,105 @@ class BraveAdBlocker:
         logger.info("Downloading adblock filter lists...")
         self._update_running = True
 
-        filter_set = qute_adblock.FilterSet()
-        lists = self._configured_lists()
+        # By the URL of the list. More than one for a local directory.
+        texts: dict[str, list[str]] = {}
         dl = blockutils.BlocklistDownloads(config.val.content.blocking.adblock.lists)
         dl.list_downloaded.connect(
-            functools.partial(self._on_download_finished, filter_set=filter_set,
-                              trusted=lists["trusted"])
+            functools.partial(self._on_download_finished, texts=texts)
         )
         dl.all_downloads_finished.connect(
-            functools.partial(self._on_lists_downloaded, filter_set=filter_set,
-                              downloads=dl, lists=lists, quiet=quiet)
+            functools.partial(self._on_lists_downloaded, texts=texts,
+                              downloads=dl, lists=self._configured_lists(),
+                              quiet=quiet)
         )
         dl.initiate()
         return dl
 
+    def _list_copy_path(self, url: str) -> pathlib.Path:
+        """Get where we keep the text of the list with the given URL."""
+        name = hashlib.sha256(url.encode("utf-8")).hexdigest()[:40]
+        return self._lists_dir / f"{name}.txt"
+
+    def _read_list_copy(self, url: str) -> str | None:
+        """Get the text of a list from when we last could download it."""
+        try:
+            return self._list_copy_path(url).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeDecodeError):
+            logger.exception("Failed to read the copy of an adblock list")
+            return None
+
+    def _write_list_copies(self, texts: dict[str, list[str]]) -> None:
+        """Keep the texts of the given lists, and only those."""
+        try:
+            self._lists_dir.mkdir(exist_ok=True)
+            keep = set()
+            for url, parts in texts.items():
+                path = self._list_copy_path(url)
+                path.write_text("\n".join(parts), encoding="utf-8")
+                keep.add(path)
+            for path in self._lists_dir.iterdir():
+                if path not in keep:
+                    path.unlink()
+        except OSError:
+            # We just won't have them when a download fails.
+            logger.exception("Failed to keep copies of the adblock lists")
+
     def _on_lists_downloaded(
         self,
         done_count: int,
-        filter_set: "qute_adblock.FilterSet",
+        texts: dict[str, list[str]],
         downloads: blockutils.BlocklistDownloads,
         lists: dict[str, list[str]],
         quiet: bool,
     ) -> None:
         """Install block lists after files have been downloaded.
 
-        If any of them could not be read, we keep what we have: Otherwise, a
-        failed update (e.g. without a network connection) would leave us with
-        less blocked than before, or nothing at all.
+        A list which could not be read is replaced by what we got for it the
+        last time, so that a server being down doesn't leave us with less
+        blocked than before. If none of them could be read (e.g. without a
+        network connection), we keep what we have.
         """
         self._update_running = False
 
+        failed = []
         if downloads.failed_count:
-            text = (f"braveadblock: {downloads.failed_count} block list(s) could "
-                    "not be read, keeping the existing filters.")
+            failed = [url for url in lists["lists"] if url not in texts]
+            if len(failed) == len(lists["lists"]):
+                text = ("braveadblock: None of the block lists could be read, "
+                        "keeping the existing filters.")
+                if quiet:
+                    logger.warning(text)
+                else:
+                    message.error(text)
+                return
+
+            for url in failed:
+                previous = self._read_list_copy(url)
+                if previous is not None:
+                    texts[url] = [previous]
+            text = (f"braveadblock: {len(failed)} block list(s) could not be "
+                    "read, using what we got for them the last time (if "
+                    "anything).")
             if quiet:
                 logger.warning(text)
             else:
                 message.error(text)
-            return
 
+        filter_set = qute_adblock.FilterSet()
+        for url in lists["lists"]:
+            for text in texts.get(url, []):
+                filter_set.add_filter_list(text, trusted=url in lists["trusted"])
         self._engine = self._new_engine(filter_set)
+
+        self._write_list_copies(texts)
         try:
             self._cache_path.write_bytes(self._engine.serialize())
-            self._cache_lists_path.write_text(json.dumps(lists), encoding="utf-8")
+            # With lists which failed, we try again with the next automatic
+            # update, no matter how old the cache is.
+            self._cache_lists_path.write_text(
+                json.dumps({**lists, "failed": failed}), encoding="utf-8")
         except OSError as e:
             # We still use the new filters, but only until the next start.
             message.error(f"Writing adblock filter data failed: {e}")
@@ -637,28 +722,26 @@ class BraveAdBlocker:
                 except OSError as e:
                     logger.exception(
                         "Failed to remove adblock cache file: %s", e)
+            shutil.rmtree(self._lists_dir, ignore_errors=True)
 
     def _on_download_finished(
-        self,
-        url: QUrl,
-        fileobj: IO[bytes],
-        filter_set: "qute_adblock.FilterSet",
-        trusted: list[str],
+        self, url: QUrl, fileobj: IO[bytes], texts: dict[str, list[str]]
     ) -> None:
-        """When a blocklist download finishes, add it to the given filter set.
+        """When a blocklist download finishes, remember its text.
 
         Arguments:
             url: The URL of the list.
             fileobj: The finished download's contents.
-            trusted: The URLs of the lists which can use everything.
+            texts: Where to add the text.
         """
         fileobj.seek(0)
         try:
             with io.TextIOWrapper(fileobj, encoding="utf-8") as text_io:
-                filter_set.add_filter_list(
-                    text_io.read(), trusted=url.toString() in trusted)
+                text = text_io.read()
         except UnicodeDecodeError:
             message.info("braveadblock: Block list is not valid utf-8")
+        else:
+            texts.setdefault(url.toString(), []).append(text)
 
 
 @hook.config_changed("content.blocking.adblock.lists")

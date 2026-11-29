@@ -204,6 +204,39 @@ def test_frames_disabled(quteproc, cosmetic_rules, setting, constant, hidden):
 
 
 @needs_adblock_lib
+def test_csp(quteproc, cosmetic_rules):
+    """$csp rules add to the policy of a page, before its first script."""
+    quteproc.open_path('data/blocking/csp.html')
+    assert 'inline script: blocked' in quteproc.get_content()
+
+    quteproc.send_cmd(
+        ':jseval --world main String(window.quteInlineScriptRan)')
+    quteproc.wait_for(message='undefined', category='message')
+
+
+@needs_adblock_lib
+def test_csp_disabled(quteproc, cosmetic_rules):
+    quteproc.set_setting('content.blocking.enabled', 'false')
+    quteproc.open_path('data/blocking/csp.html')
+    assert 'inline script: ran' in quteproc.get_content()
+
+
+@needs_adblock_lib
+def test_csp_frame(quteproc, cosmetic_rules):
+    quteproc.open_path('data/blocking/csp-frame.html')
+    quteproc.wait_for_js('csp frame result shown')
+    assert 'frame inline script: blocked' in quteproc.get_content()
+
+
+@needs_adblock_lib
+def test_csp_frame_disabled(quteproc, cosmetic_rules):
+    quteproc.set_setting('content.blocking.enabled', 'false')
+    quteproc.open_path('data/blocking/csp-frame.html')
+    quteproc.wait_for_js('csp frame result shown')
+    assert 'frame inline script: ran' in quteproc.get_content()
+
+
+@needs_adblock_lib
 def test_redirect(quteproc, cosmetic_rules):
     """$redirect rules replace requests, unnoticed by the page."""
     quteproc.open_path('data/blocking/redirect.html')

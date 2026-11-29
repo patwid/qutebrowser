@@ -435,6 +435,9 @@ class TestFilterRequest:
         ||gpt.example/pixel$redirect=1x1.gif
         ||gpt.example/page$document,redirect=noop.html
         ||gpt.example/unknown.js$script,redirect=no-such-resource.js
+        ||csp.example^$csp=worker-src 'none'
+        ||csp.example/strict/$csp=script-src 'self'
+        @@||csp.example/allowed/$csp
     """
 
     @pytest.fixture(autouse=True)
@@ -585,6 +588,37 @@ class TestFilterRequest:
                 "first_party_url", "https://example.com/"))
         ad_blocker.filter_request(request)
         assert request.is_blocked
+
+    @pytest.mark.parametrize("frame", [True, False])
+    def test_csp(self, ad_blocker, frame):
+        url = QUrl("https://csp.example/page")
+        assert ad_blocker.csp(url, frame=frame) == "worker-src 'none'"
+
+        policy = ad_blocker.csp(
+            QUrl("https://csp.example/strict/page"), frame=frame)
+        assert sorted(policy.split(",")) == [
+            "script-src 'self'", "worker-src 'none'"]
+
+    @pytest.mark.parametrize("url", [
+        "https://csp.example/allowed/page",  # excepted
+        "https://ads.example/",  # blocked, but nothing to add
+        "https://example.com/",
+        "file:///tmp/csp.example/page.html",
+        "qute://version",
+        "null",
+        "",
+    ])
+    def test_no_csp(self, ad_blocker, url):
+        assert ad_blocker.csp(QUrl(url)) is None
+
+    def test_csp_disabled(self, ad_blocker, config_stub):
+        url = QUrl("https://csp.example/page")
+        config_stub.val.content.blocking.whitelist = ["*://csp.example/*"]
+        assert ad_blocker.csp(url) is None
+
+        config_stub.val.content.blocking.whitelist = None
+        config_stub.val.content.blocking.enabled = False
+        assert ad_blocker.csp(url) is None
 
     def test_redirected_request_untouched(self, ad_blocker):
         """The request we redirected to isn't filtered again."""
@@ -767,15 +801,13 @@ class TestAutoUpdate:
 
     @pytest.mark.parametrize("quiet", [True, False])
     def test_failure_keeps_filters(self, ad_blocker, config_stub, tmp_path,
-                                   easylist_easyprivacy, message_mock, caplog,
-                                   quiet):
-        """If a list can't be read, the existing filters are kept."""
+                                   message_mock, caplog, quiet):
+        """If no list can be read, the existing filters are kept."""
         ad_blocker.adblock_update(quiet=True)
         mtime = self._set_cache_age(ad_blocker, days=5)
 
         missing = QUrl.fromLocalFile(str(tmp_path / "missing.txt")).toString()
-        config_stub.val.content.blocking.adblock.lists = [
-            easylist_easyprivacy[0], missing]
+        config_stub.val.content.blocking.adblock.lists = [missing]
 
         # The inner one determines what caplog records.
         with caplog.at_level(logging.ERROR, 'message'), \
@@ -786,8 +818,8 @@ class TestAutoUpdate:
         assert_urls(ad_blocker, NOT_OKAY_URLS, True)
         assert not ad_blocker._update_running
 
-        expected = ("braveadblock: 1 block list(s) could not be read, keeping "
-                    "the existing filters.")
+        expected = ("braveadblock: None of the block lists could be read, "
+                    "keeping the existing filters.")
         texts = [msg.text for msg in message_mock.messages
                  if msg.level == usertypes.MessageLevel.error]
         if quiet:
@@ -795,6 +827,102 @@ class TestAutoUpdate:
             assert expected not in texts
         else:
             assert expected in texts
+
+    def _is_blocked(self, ad_blocker, host):
+        return ad_blocker._is_blocked(
+            QUrl(f"https://{host}/x.js"), QUrl("https://example.com/"),
+            ResourceType.script)
+
+    @pytest.fixture
+    def two_lists(self, config_stub, tmp_path):
+        """Two lists, the paths of which are returned."""
+        paths = []
+        for name in ["first", "second"]:
+            path = tmp_path / f"{name}.txt"
+            path.write_text(f"||{name}.example^\n", encoding="utf-8")
+            paths.append(path)
+        config_stub.val.content.blocking.adblock.lists = [
+            QUrl.fromLocalFile(str(path)).toString() for path in paths]
+        return paths
+
+    @pytest.mark.parametrize("quiet", [True, False])
+    def test_failure_uses_previous_list(self, ad_blocker, two_lists,
+                                        message_mock, caplog, quiet):
+        """A list which can't be read is replaced by what we got before."""
+        first, second = two_lists
+        ad_blocker.adblock_update(quiet=True)
+        assert not ad_blocker._cache_lists_changed()
+
+        first.write_text("||updated.example^\n", encoding="utf-8")
+        second.unlink()
+        with caplog.at_level(logging.ERROR, 'message'), \
+                caplog.at_level(logging.WARNING, 'network'):
+            ad_blocker.adblock_update(quiet=quiet)
+
+        assert self._is_blocked(ad_blocker, "updated.example")
+        assert not self._is_blocked(ad_blocker, "first.example")
+        assert self._is_blocked(ad_blocker, "second.example")
+
+        expected = ("braveadblock: 1 block list(s) could not be read, using "
+                    "what we got for them the last time (if anything).")
+        texts = [msg.text for msg in message_mock.messages
+                 if msg.level == usertypes.MessageLevel.error]
+        if quiet:
+            assert expected in caplog.messages
+            assert expected not in texts
+        else:
+            assert expected in texts
+
+        # We try again with the next automatic update, even with a new cache
+        assert ad_blocker._cache_lists_changed()
+
+        # Still the case when failing again
+        with caplog.at_level(logging.ERROR):
+            ad_blocker.adblock_update(quiet=True)
+        assert self._is_blocked(ad_blocker, "second.example")
+        assert ad_blocker._cache_lists_changed()
+
+        second.write_text("||back.example^\n", encoding="utf-8")
+        ad_blocker.auto_update()
+        assert self._is_blocked(ad_blocker, "back.example")
+        assert not self._is_blocked(ad_blocker, "second.example")
+        assert not ad_blocker._cache_lists_changed()
+
+    def test_failure_without_previous_list(self, ad_blocker, two_lists, caplog):
+        """A list we never got doesn't keep us from using the other ones."""
+        _first, second = two_lists
+        second.unlink()
+        with caplog.at_level(logging.ERROR):
+            ad_blocker.adblock_update(quiet=True)
+
+        assert self._is_blocked(ad_blocker, "first.example")
+        assert not self._is_blocked(ad_blocker, "second.example")
+        assert ad_blocker._cache_lists_changed()
+
+    def test_list_copies_cleaned_up(self, ad_blocker, config_stub, two_lists):
+        ad_blocker.adblock_update(quiet=True)
+        assert len(list(ad_blocker._lists_dir.iterdir())) == 2
+
+        config_stub.val.content.blocking.adblock.lists = [
+            QUrl.fromLocalFile(str(two_lists[0])).toString()]
+        ad_blocker.adblock_update(quiet=True)
+        assert len(list(ad_blocker._lists_dir.iterdir())) == 1
+
+        config_stub.val.content.blocking.adblock.lists = None
+        ad_blocker.update_files()
+        assert not ad_blocker._lists_dir.exists()
+
+    def test_list_copy_unreadable(self, ad_blocker, two_lists, caplog):
+        _first, second = two_lists
+        ad_blocker.adblock_update(quiet=True)
+        ad_blocker._list_copy_path(
+            QUrl.fromLocalFile(str(second)).toString()).write_bytes(b"\xff")
+        second.unlink()
+
+        with caplog.at_level(logging.ERROR):
+            ad_blocker.adblock_update(quiet=True)
+        assert self._is_blocked(ad_blocker, "first.example")
+        assert not self._is_blocked(ad_blocker, "second.example")
 
 
 def test_if_directives(ad_blocker, config_stub, tmp_path):
