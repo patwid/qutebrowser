@@ -46,6 +46,12 @@ class FakeBlocker:
             return None
         return "setConstant(\"a\", \"{b}\");"
 
+    def csp(self, url, *, frame=False):
+        if url.host() != "example.com":
+            return None
+        kind = "frame" if frame else "page"
+        return f"script-src 'self' /* {kind} {url.path()} */"
+
     def scriptlet_calls(self, url):
         if url.host() != "example.com":
             return []
@@ -174,7 +180,8 @@ def test_frame_scriptlets_code():
     pytest.importorskip("qute_adblock")
     code = cosmetic.frame_scriptlets_code()
     url = f'"qute-adblock:frame/{braveadblock.FRAME_TOKEN}/scriptlets"'
-    assert f'request.open("GET", {url}, false);' in code
+    assert f'"GET", {url} + "?" + encodeURIComponent(' in code
+    assert "function add_csp(" in code
     # The scriptlets with their helpers, and the ones which can be called
     assert "function setConstant(" in code
     assert "function safeSelf(" in code
@@ -198,10 +205,43 @@ def test_frame_scriptlets_code_none(monkeypatch):
 def test_frame_response_scriptlets(blocker):
     data = cosmetic.frame_response(
         _frame_url("scriptlets"), QUrl("https://example.com"))
-    assert json.loads(data) == [["setConstant", "a", "{b}"]]
+    assert json.loads(data) == {
+        "calls": [["setConstant", "a", "{b}"]],
+        "csp": "script-src 'self' /* frame  */",
+    }
 
     data = cosmetic.frame_response(_frame_url("scriptlets"), QUrl("null"))
-    assert json.loads(data) == []
+    assert json.loads(data) == {"calls": [], "csp": None}
+
+
+@pytest.mark.parametrize("claimed, path", [
+    # The frame tells us its URL, for rules about more than the host
+    ("https%3A%2F%2Fexample.com%2Fsome%2Fpage%3Fx%3D1", "/some/page"),
+    # ... which we only believe if QtWebEngine agrees about where it's from.
+    ("https%3A%2F%2Fexample.org%2Fsome%2Fpage", ""),
+    ("http%3A%2F%2Fexample.com%2Fsome%2Fpage", ""),
+    ("https%3A%2F%2Fexample.com%3A8080%2Fsome%2Fpage", ""),
+    # A frame without a URL of its own
+    ("about%3Asrcdoc", ""),
+    ("", ""),
+])
+def test_frame_response_location(blocker, claimed, path):
+    data = cosmetic.frame_response(
+        _frame_url(f"scriptlets?{claimed}"), QUrl("https://example.com"))
+    assert json.loads(data)["csp"] == f"script-src 'self' /* frame {path} */"
+
+
+def test_csp_code(blocker):
+    code = cosmetic.csp_code(QUrl("https://example.com/page"))
+    assert 'window.location.hostname !== "example.com"' in code
+    assert 'add_csp("script-src \'self\' /* page /page */");' in code
+    assert "function add_csp(" in code
+
+
+def test_csp_code_none(blocker, monkeypatch):
+    assert cosmetic.csp_code(QUrl("https://example.org/")) is None
+    monkeypatch.setattr(braveadblock, "ad_blocker", None)
+    assert cosmetic.csp_code(QUrl("https://example.com/")) is None
 
 
 def test_frame_response_cosmetic(blocker):

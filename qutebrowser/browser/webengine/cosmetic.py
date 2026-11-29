@@ -61,6 +61,45 @@ const scriptletGlobals = {{}};
 """.lstrip()
 
 
+# Responses can't be changed, so what $csp rules add to the
+# Content-Security-Policy header is added to the document instead, as soon as
+# there is a place for it. That's before its first script runs. Something
+# added this way can't be taken back by the page, but it's not possible to
+# have a "sandbox", "frame-ancestors" or "report-uri" directive.
+_ADD_CSP_JS = """
+function add_csp(policy) {
+    const meta = document.createElement("meta");
+    meta.httpEquiv = "Content-Security-Policy";
+    meta.content = policy;
+    const add = () => {
+        if (!document.head) {
+            return false;
+        }
+        document.head.prepend(meta);
+        return true;
+    };
+    if (!add()) {
+        const observer = new MutationObserver(() => {
+            if (add()) {
+                observer.disconnect();
+            }
+        });
+        observer.observe(document, {"childList": true, "subtree": true});
+    }
+}
+""".strip()
+
+# Like the scriptlets, this is for a single navigation of the main frame.
+_CSP_TEMPLATE = """
+(function() {{
+if (window.location.hostname !== {host}) {{
+    return;
+}}
+{add_csp}
+add_csp({policy});
+}})();
+""".lstrip()
+
 # Unlike the main frame, a frame doesn't know its scriptlets yet, so it comes
 # with all of them and asks which ones to run. It can't ask for their code
 # instead, as it would need eval() to run it, which pages can disallow.
@@ -72,16 +111,26 @@ _FRAME_SCRIPTLETS_TEMPLATE = """
 if (window.top === window) {{
     return;
 }}
-let calls = null;
+let answer = null;
 try {{
     const request = new XMLHttpRequest();
-    request.open("GET", {url}, false);
+    // With our URL, for rules which are about more than the host.
+    request.open(
+        "GET", {url} + "?" + encodeURIComponent(window.location.href), false);
     request.send();
-    calls = JSON.parse(request.responseText);
+    answer = JSON.parse(request.responseText);
 }} catch (err) {{
     // Disabled for the page, or the frame isn't allowed to do such requests.
     return;
 }}
+if (!answer || typeof answer !== "object") {{
+    return;
+}}
+if (typeof answer.csp === "string") {{
+    {add_csp}
+    add_csp(answer.csp);
+}}
+const calls = answer.calls;
 if (!Array.isArray(calls) || !calls.length) {{
     return;
 }}
@@ -155,6 +204,7 @@ def frame_scriptlets_code() -> str | None:
 
     return _FRAME_SCRIPTLETS_TEMPLATE.format(
         url=json.dumps(_frame_url("scriptlets")),
+        add_csp=_ADD_CSP_JS,
         code="\n".join(sources),
         names=", ".join(sorted(set(names))),
     )
@@ -193,6 +243,24 @@ def _frame_generic_selectors(
     }
 
 
+def _frame_location(initiator: QUrl, query: str) -> QUrl:
+    """Get the URL of a frame from what it claims to be its URL.
+
+    We only believe it as far as it agrees with where QtWebEngine says the
+    request is coming from, which is what we use otherwise (also for a frame
+    without a URL of its own).
+    """
+    claimed = QUrl(urllib.parse.unquote(query))
+    if (
+        claimed.isValid()
+        and claimed.scheme() == initiator.scheme()
+        and claimed.host() == initiator.host()
+        and claimed.port() == initiator.port()
+    ):
+        return claimed
+    return initiator
+
+
 def frame_response(url: QUrl, initiator: QUrl) -> bytes | None:
     """Answer the request of a frame for the rules applying to it, as JSON.
 
@@ -216,7 +284,11 @@ def frame_response(url: QUrl, initiator: QUrl) -> bytes | None:
     # web page (e.g. "null" for a sandboxed frame), there are no rules.
     answer: Any
     if what == "scriptlets":
-        answer = blocker.scriptlet_calls(initiator)
+        # Whatever needs to be there before the scripts of the page run.
+        answer = {
+            'calls': blocker.scriptlet_calls(initiator),
+            'csp': blocker.csp(_frame_location(initiator, query), frame=True),
+        }
     elif what == "cosmetic":
         answer = _frame_rules(blocker, initiator)
     elif what == "generic":
@@ -238,9 +310,32 @@ def scriptlets_code(url: QUrl) -> str | None:
         return None
 
     log.network.debug(f"Scriptlets for {url.toDisplayString()}")
-    # What location.hostname is going to be
-    host = bytes(QUrl.toAce(url.host())).decode('ascii')
-    return _SCRIPTLETS_TEMPLATE.format(host=json.dumps(host), code=code)
+    return _SCRIPTLETS_TEMPLATE.format(
+        host=json.dumps(_ace_host(url)), code=code)
+
+
+def _ace_host(url: QUrl) -> str:
+    """Get what location.hostname is going to be for the given URL."""
+    return bytes(QUrl.toAce(url.host())).decode('ascii')
+
+
+def csp_code(url: QUrl) -> str | None:
+    """Get the JavaScript adding to the policy of the page with the given URL.
+
+    Return:
+        None if the lists have nothing to add.
+    """
+    blocker = braveadblock.ad_blocker
+    policy = None if blocker is None else blocker.csp(url)
+    if policy is None:
+        return None
+
+    log.network.debug(f"Adding to the CSP of {url.toDisplayString()}: {policy}")
+    return _CSP_TEMPLATE.format(
+        host=json.dumps(_ace_host(url)),
+        add_csp=_ADD_CSP_JS,
+        policy=json.dumps(policy),
+    )
 
 
 def _names(value: object) -> list[str]:

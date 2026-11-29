@@ -128,6 +128,11 @@ Changed
   * `$redirect` rules replace a request by a harmless resource of uBlock
     Origin (e.g. a script providing the API of an ad network without showing
     ads) instead of just blocking it, which pages can detect.
+  * `$csp` rules add to the Content-Security-Policy of the pages they are
+    for, e.g. to keep a page from running inline scripts or starting workers.
+    As QtWebEngine doesn't allow to change responses, this is done from
+    inside the page, where the `sandbox`, `frame-ancestors` and `report-uri`
+    directives have no effect.
   * Requests not coming from a web page (e.g. those of a local file) are
     subject to blocking too.
   * The cached filter data of the old engine can't be read. The block lists
@@ -143,6 +148,9 @@ Changed
   existing ones are due for an update.
 - Elements are hidden and scriptlets are run inside of frames too, based on
   the rules for the site of the frame.
+- An adblock list which can't be downloaded doesn't keep the other lists from
+  being updated anymore. Its last downloaded version is used instead, and it's
+  tried again with the next automatic update.
 - `content.blocking.adblock.update_interval` now defaults to 1 day instead of
   4, as uBlock Origin's lists react to changes of sites within hours. For the
   same reason, the lists are also updated whenever qutebrowser is started,
