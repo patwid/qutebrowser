@@ -7,6 +7,7 @@
 //! Only what qutebrowser's `components/braveadblock.py` needs is exposed. All
 //! objects are bound to the thread they were created on.
 
+mod denyallow;
 mod directives;
 mod escapes;
 mod popups;
@@ -56,6 +57,7 @@ impl FilterSet {
 
     /// Add the text of a filter list. Rules which can't be parsed are ignored.
     /// `!#if` directives are evaluated the way uBlock Origin on Chromium would.
+    /// Rules using `denyallow` or `popup` are turned into what the engine knows.
     ///
     /// The rules of a `trusted` list can use resources passed to
     /// `Engine.use_resources` with a non-zero `permission`.
@@ -66,6 +68,7 @@ impl FilterSet {
             options.permissions = TRUSTED;
         }
         let text = directives::apply(&text);
+        let text = denyallow::expand(&text);
         let popups = popups::extract(&text);
         if !popups.is_empty() {
             self.popups.add_filter_list(popups, options);

@@ -3,10 +3,17 @@
     <head>
         <meta charset="utf-8">
         <title>Cosmetic filtering</title>
+        <style>
+            /* A page insisting on showing its ad */
+            html body div#stubborn-ad.site-specific-ad.stubborn {
+                display: block !important;
+            }
+        </style>
     </head>
     <body>
         <p>kept: regular content</p>
         <div class="site-specific-ad">hidden: site-specific rule</div>
+        <div class="site-specific-ad stubborn" id="stubborn-ad">hidden: rule the page tries to override</div>
         <div class="other-site-ad">kept: rule for another site</div>
         <div class="foo generic-ad bar">hidden: generic class rule</div>
         <div id="generic-ad-id">hidden: generic id rule</div>

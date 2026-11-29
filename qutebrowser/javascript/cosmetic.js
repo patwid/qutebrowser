@@ -18,6 +18,14 @@
  *   do something else than hiding them (e.g. removing them). We look for
  *   their elements ourselves, again whenever the document changed.
  *
+ * There is no way for us to add a stylesheet the page has no say about (like
+ * the user stylesheets of other browsers), ours is one of its own. To still
+ * win against what the page wants an element to look like, our rules are in a
+ * cascade layer: With !important, a rule in a layer beats any rule outside of
+ * layers. Only a page using layers itself for that (or setting an !important
+ * style on the element itself) can get around this. As the page can drop our
+ * stylesheet, we regularly check whether it's still there.
+ *
  * The channel is only available to the main frame. In other frames, we get
  * the same with requests to a URL only we know instead, which are answered
  * based on the origin of the frame.
@@ -54,6 +62,10 @@ window._qutebrowser.cosmetic = (function() {
     // applies to them. Followed by the index of the rule for those with a
     // style of their own.
     const marker = `qute-${Math.random().toString(36).slice(2)}`;
+    // The cascade layer our rules are in, not to be guessed by the page.
+    const layer = `${marker}-layer`;
+    // How often to check whether our stylesheet is still in use (ms).
+    const adopt_interval = 1000;
 
     let bridge = null;
     let sheet = null;
@@ -69,18 +81,25 @@ window._qutebrowser.cosmetic = (function() {
     let procedural_timer = null;
     // Whether the document changed while procedural_timer was running.
     let procedural_pending = false;
+    let adopt_timer = null;
 
-    function add_rules(rules) {
-        if (!document.adoptedStyleSheets.includes(sheet)) {
-            // Also done again when the page replaced the list.
+    // Make the page use our stylesheet, also after it replaced the list.
+    function adopt_sheet() {
+        if (sheet !== null && !document.adoptedStyleSheets.includes(sheet)) {
             document.adoptedStyleSheets = [
                 ...document.adoptedStyleSheets, sheet];
         }
+    }
+
+    function add_rules(rules) {
+        adopt_sheet();
         for (const rule of rules) {
             try {
-                sheet.insertRule(rule, sheet.cssRules.length);
+                // A selector the engine doesn't support has no effect.
+                sheet.insertRule(
+                    `@layer ${layer} { ${rule} }`, sheet.cssRules.length);
             } catch (err) {
-                // A selector the engine doesn't support, skip it.
+                // More than a rule, skip it.
             }
         }
     }
@@ -454,6 +473,10 @@ window._qutebrowser.cosmetic = (function() {
             clearTimeout(procedural_timer);
             procedural_timer = null;
         }
+        if (adopt_timer !== null) {
+            clearInterval(adopt_timer);
+            adopt_timer = null;
+        }
     }
 
     function apply(rules) {
@@ -483,6 +506,7 @@ window._qutebrowser.cosmetic = (function() {
             css.push(...compile_procedural(rules.procedural));
         }
         add_rules(css);
+        adopt_timer = setInterval(adopt_sheet, adopt_interval);
 
         if (generic || procedural.length) {
             observer = new MutationObserver(on_mutations);
