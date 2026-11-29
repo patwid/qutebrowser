@@ -731,6 +731,30 @@ content.blocking.adblock.scriptlets:
     For a frame inside of a page, this needs to be turned on for both the page
     and the frame.
 
+content.blocking.adblock.ublock_url:
+  default: "https://raw.githubusercontent.com/gorhill/uBlock/master/"
+  type:
+    name: Url
+    none_ok: true
+  desc: >-
+    Where to get the scriptlets and redirect resources of uBlock Origin from.
+
+    Rules in the adblock lists can run scriptlets on pages (see
+    `content.blocking.adblock.scriptlets`) and replace requests by harmless
+    resources. Both are part of uBlock Origin rather than of the lists, and the
+    lists start to use new ones soon after uBlock Origin got them. Thus, they
+    are taken from its sources whenever the lists are updated.
+
+    This is the URL of the root of those sources, by default the current state
+    of uBlock Origin on GitHub. The scriptlets are code running in the pages
+    you visit, so this needs to be a source you trust.
+    `https://raw.githubusercontent.com/brave/uBlock/master/` is the copy Brave
+    uses, which follows the original with some delay. A local checkout
+    (`file:///...`) works too.
+
+    If unset, rules using scriptlets have no effect, and requests are blocked
+    instead of being replaced.
+
 content.blocking.adblock.trusted_lists:
   default:
     - "https://ublockorigin.github.io/uAssetsCDN/filters/filters.min.txt"

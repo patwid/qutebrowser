@@ -5,6 +5,7 @@
 """End to end tests for adblocking."""
 
 import time
+import logging
 
 import pytest
 
@@ -17,21 +18,50 @@ needs_adblock_lib = pytest.mark.skipif(
     qute_adblock is None, reason="Needs 'qute_adblock' library")
 
 
-@needs_adblock_lib
-def test_adblock(quteproc, server):
+def _update_lists(quteproc, server, name, *, trusted=False):
+    """Use the given list, and our stand-in for uBlock Origin's sources."""
+    data = f'http://localhost:{server.port}/data/blocking'
     quteproc.set_setting('content.blocking.adblock.regional_lists', 'false')
-    quteproc.set_setting(
-        'content.blocking.adblock.lists',
-        f"['http://localhost:{server.port}/data/blocking/qutebrowser-adblock']"
-    )
+    quteproc.set_setting('content.blocking.adblock.ublock_url',
+                         f'{data}/ublock/')
+    if trusted:
+        quteproc.set_setting('content.blocking.adblock.trusted_lists',
+                             f"['{data}/{name}']")
+    quteproc.set_setting('content.blocking.adblock.lists',
+                         f"['{data}/{name}']")
     quteproc.send_cmd(':adblock-update')
     quteproc.wait_for(
         message="braveadblock: Filters successfully read from 1 sources.")
+    quteproc.wait_for(
+        message="braveadblock: Scriptlets of uBlock Origin updated.")
+
+
+@needs_adblock_lib
+def test_adblock(quteproc, server):
+    _update_lists(quteproc, server, 'qutebrowser-adblock')
 
     quteproc.open_path('data/blocking/external_logo.html')
     quteproc.wait_for(
         message="Request to https://qutebrowser.org/icons/qutebrowser.svg blocked "
                 "by ad blocker.")
+
+
+@needs_adblock_lib
+def test_resources_unavailable(quteproc, server):
+    """Without the sources of uBlock Origin, we keep what we have."""
+    _update_lists(quteproc, server, 'cosmetic-rules.txt')
+
+    quteproc.set_setting(
+        'content.blocking.adblock.ublock_url', 'file:///does-not-exist/')
+    quteproc.send_cmd(':adblock-update')
+    quteproc.mark_expected(
+        loglevel=logging.ERROR,
+        message="braveadblock: Getting the scriptlets of uBlock Origin "
+                "failed, keeping the existing ones.")
+
+    quteproc.open_path('data/blocking/scriptlets.html')
+    quteproc.wait_for_js('scriptlet results shown')
+    assert 'constant: false' in quteproc.get_content()
 
 
 def _wait_for_content(quteproc, check):
@@ -47,14 +77,7 @@ def _wait_for_content(quteproc, check):
 
 @pytest.fixture
 def cosmetic_rules(quteproc, server):
-    quteproc.set_setting('content.blocking.adblock.regional_lists', 'false')
-    quteproc.set_setting(
-        'content.blocking.adblock.lists',
-        f"['http://localhost:{server.port}/data/blocking/cosmetic-rules.txt']"
-    )
-    quteproc.send_cmd(':adblock-update')
-    quteproc.wait_for(
-        message="braveadblock: Filters successfully read from 1 sources.")
+    _update_lists(quteproc, server, 'cosmetic-rules.txt')
 
 
 @needs_adblock_lib
@@ -166,13 +189,7 @@ def test_scriptlets_other_page(quteproc, cosmetic_rules):
 
 @pytest.fixture
 def trusted_rules(quteproc, server):
-    url = f'http://localhost:{server.port}/data/blocking/cosmetic-rules.txt'
-    quteproc.set_setting('content.blocking.adblock.regional_lists', 'false')
-    quteproc.set_setting('content.blocking.adblock.trusted_lists', f"['{url}']")
-    quteproc.set_setting('content.blocking.adblock.lists', f"['{url}']")
-    quteproc.send_cmd(':adblock-update')
-    quteproc.wait_for(
-        message="braveadblock: Filters successfully read from 1 sources.")
+    _update_lists(quteproc, server, 'cosmetic-rules.txt', trusted=True)
 
 
 @needs_adblock_lib

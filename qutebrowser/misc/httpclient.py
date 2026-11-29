@@ -132,6 +132,8 @@ class Fetch(QObject):
         error_msg: The error message if the request failed, None otherwise.
         fileobj: A file-like object with the fetched data.
         _reply: The underlying QNetworkReply, None once finished.
+        _quiet: Whether a failure is only logged, as whoever asked for the
+                data tells the user about it (or it's not worth telling).
 
     Signals:
         finished: Emitted when the request is done, successfully or not.
@@ -139,8 +141,10 @@ class Fetch(QObject):
 
     finished = pyqtSignal()
 
-    def __init__(self, reply: QNetworkReply, parent: QObject | None = None) -> None:
+    def __init__(self, reply: QNetworkReply, parent: QObject | None = None, *,
+                 quiet: bool = False) -> None:
         super().__init__(parent)
+        self._quiet = quiet
         self.url = reply.request().url()
         self.successful = False
         self.error_msg: str | None = None
@@ -168,7 +172,8 @@ class Fetch(QObject):
             self.error_msg = reply.errorString()
             log.downloads.debug(
                 f"Fetching {self.url.toDisplayString()} failed: {self.error_msg}")
-            message.error(f"Download error: {self.error_msg}")
+            if not self._quiet:
+                message.error(f"Download error: {self.error_msg}")
 
         reply.deleteLater()
         _running_fetches.discard(self)
@@ -182,11 +187,12 @@ _fetch_nam: QNetworkAccessManager | None = None
 _running_fetches: set[Fetch] = set()
 
 
-def fetch(url: QUrl) -> Fetch:
+def fetch(url: QUrl, *, quiet: bool = False) -> Fetch:
     """Fetch the given URL into memory, using the configured user agent.
 
     Args:
         url: The URL to get, as QUrl.
+        quiet: Only log failures instead of showing an error message.
 
     Return:
         A Fetch object, emitting `finished` once the request is done.
@@ -205,6 +211,6 @@ def fetch(url: QUrl) -> Fetch:
 
     reply = _fetch_nam.get(request)
     assert reply is not None
-    download = Fetch(reply)
+    download = Fetch(reply, quiet=quiet)
     _running_fetches.add(download)
     return download

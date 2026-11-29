@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import os
+import json
 import pathlib
 import logging
 import textwrap
@@ -159,8 +160,15 @@ def easylist_easyprivacy(easylist_easyprivacy_both):
 def ad_blocker(config_stub, data_tmpdir):
     # Otherwise it would depend on the system which lists we try to get.
     config_stub.val.content.blocking.adblock.regional_lists = False
+    # ... and we'd need a browser to get the resources of uBlock Origin.
+    config_stub.val.content.blocking.adblock.ublock_url = None
     pytest.importorskip("qute_adblock")
-    return braveadblock.BraveAdBlocker(data_dir=pathlib.Path(str(data_tmpdir)))
+    blocker = braveadblock.BraveAdBlocker(data_dir=pathlib.Path(str(data_tmpdir)))
+    blocker._resources_path.write_text(
+        testutils.adblock_resources(), encoding="utf-8")
+    blocker._read_resources()
+    assert blocker.resources is not None
+    return blocker
 
 
 def assert_only_one_success_message(messages):
@@ -1180,6 +1188,144 @@ class TestRegionalLists:
             assert codes.split()
             assert QUrl(url).isValid()
             assert QUrl(url).scheme() == "https"
+
+
+class TestResources:
+
+    """Test handling the resources we get from uBlock Origin."""
+
+    URL = QUrl("https://example.com/")
+
+    @pytest.fixture(autouse=True)
+    def rules(self, ad_blocker, config_stub, tmp_path):
+        path = tmp_path / "rules.txt"
+        path.write_text(
+            "example.com##+js(set-constant, a, b)\n"
+            "example.com##+js(new-scriptlet, c)\n",
+            encoding="utf-8")
+        config_stub.val.content.blocking.enabled = True
+        config_stub.val.content.blocking.adblock.lists = [
+            QUrl.fromLocalFile(str(path)).toString()]
+        ad_blocker.adblock_update(quiet=True)
+
+    def _new_resources(self):
+        """What we have, plus a scriptlet uBlock Origin just got."""
+        resources = json.loads(testutils.adblock_resources())
+        resources.append({
+            "name": "new-scriptlet.js",
+            "aliases": [],
+            "kind": {"mime": "application/javascript"},
+            "content": "ZnVuY3Rpb24gbmV3U2NyaXB0bGV0KGEpIHt9",
+            "dependencies": [],
+        })
+        return json.dumps(resources)
+
+    @pytest.mark.parametrize("quiet", [True, False])
+    def test_exported(self, ad_blocker, message_mock, caplog, quiet):
+        version = ad_blocker.resources_version
+        assert ad_blocker.scriptlet_calls(self.URL) == [
+            ["setConstant", "a", "b"]]
+
+        exported = self._new_resources()
+        with caplog.at_level(logging.INFO):
+            ad_blocker._on_resources_exported(exported, quiet=quiet)
+
+        # Works right away, without getting the lists again
+        assert sorted(ad_blocker.scriptlet_calls(self.URL)) == [
+            ["newScriptlet", "c"], ["setConstant", "a", "b"]]
+        assert ad_blocker.resources == exported
+        assert ad_blocker.resources_version != version
+        assert ad_blocker._resources_path.read_text(
+            encoding="utf-8") == exported
+
+        expected = "braveadblock: Scriptlets of uBlock Origin updated."
+        if quiet:
+            assert expected in caplog.messages
+            assert not message_mock.messages
+        else:
+            assert message_mock.getmsg(
+                usertypes.MessageLevel.info).text == expected
+
+    @pytest.mark.parametrize("exported", [None, "", "[]", "{", '[{"x": 1}]'])
+    @pytest.mark.parametrize("quiet", [True, False])
+    def test_export_failed(self, ad_blocker, message_mock, caplog, exported,
+                           quiet):
+        """If we can't get them, we keep what we have."""
+        version = ad_blocker.resources_version
+        before = ad_blocker.resources
+
+        with caplog.at_level(logging.ERROR, 'message'), \
+                caplog.at_level(logging.WARNING, 'network'):
+            ad_blocker._on_resources_exported(exported, quiet=quiet)
+
+        assert ad_blocker.resources == before
+        assert ad_blocker.resources_version == version
+        assert ad_blocker._resources_path.read_text(
+            encoding="utf-8") == before
+        assert ad_blocker.scriptlet_calls(self.URL) == [
+            ["setConstant", "a", "b"]]
+
+        expected = ("braveadblock: Getting the scriptlets of uBlock Origin "
+                    "failed, keeping the existing ones.")
+        if quiet:
+            assert expected in caplog.messages
+            assert not message_mock.messages
+        else:
+            assert message_mock.getmsg(
+                usertypes.MessageLevel.error).text == expected
+
+    def test_kept_for_new_lists(self, ad_blocker):
+        """New lists use the resources we have."""
+        ad_blocker._on_resources_exported(self._new_resources(), quiet=True)
+        ad_blocker.adblock_update(quiet=True)
+        assert sorted(ad_blocker.scriptlet_calls(self.URL)) == [
+            ["newScriptlet", "c"], ["setConstant", "a", "b"]]
+
+    def test_none(self, config_stub, data_tmpdir):
+        """Without resources, scriptlets and redirects have no effect."""
+        blocker = braveadblock.BraveAdBlocker(
+            data_dir=pathlib.Path(str(data_tmpdir / "other")))
+        (data_tmpdir / "other").ensure(dir=True)
+        blocker.read_cache()
+        assert blocker.resources is None
+        blocker.adblock_update(quiet=True)
+        assert blocker.scriptlets(self.URL) is None
+        assert blocker.scriptlet_calls(self.URL) == []
+
+    @pytest.mark.parametrize("content", [b"{", b"[]", b"\xff"])
+    def test_unreadable(self, ad_blocker, data_tmpdir, caplog, content):
+        ad_blocker._resources_path.write_bytes(content)
+        blocker = braveadblock.BraveAdBlocker(
+            data_dir=pathlib.Path(str(data_tmpdir)))
+        with caplog.at_level(logging.ERROR):
+            blocker.read_cache()
+        assert blocker.resources is None
+        assert any(msg.startswith("Reading adblock resources failed")
+                   for msg in caplog.messages)
+
+    def test_missing_resources_are_fetched(self, config_stub, data_tmpdir,
+                                           easylist_easyprivacy):
+        """Without resources, the next automatic update is due."""
+        config_stub.val.content.blocking.adblock.lists = easylist_easyprivacy
+        config_stub.val.content.blocking.adblock.update_interval = 1
+        directory = data_tmpdir / "fresh"
+        directory.ensure(dir=True)
+        blocker = braveadblock.BraveAdBlocker(
+            data_dir=pathlib.Path(str(directory)))
+        blocker.adblock_update(quiet=True)
+        assert not blocker._lists_outdated()
+
+        config_stub.val.content.blocking.adblock.ublock_url = (
+            "https://example.com/ublock/")
+        assert blocker._lists_outdated()
+
+        blocker._on_resources_exported(
+            testutils.adblock_resources(), quiet=True)
+        assert not blocker._lists_outdated()
+
+    def test_no_export_without_url(self, ad_blocker):
+        ad_blocker._update_resources(quiet=True)
+        assert ad_blocker._resource_export is None
 
 
 def test_denyallow(ad_blocker, config_stub, tmp_path):

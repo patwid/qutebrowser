@@ -5,12 +5,15 @@
 """Code that is shared between the host blocker and Brave ad blocker."""
 
 import os
+import logging
 import functools
 from typing import IO
 
 from qutebrowser.qt.core import QUrl, QObject, pyqtSignal
 
 from qutebrowser.api import downloads, message, config
+
+logger = logging.getLogger("network")
 
 
 class FakeDownload(downloads.TempDownload):
@@ -37,6 +40,7 @@ class BlocklistDownloads(QObject):
             A signal that is emitted when all downloads have finished. The
             first argument is the number of items downloaded.
         _urls: The URLs to download.
+        _quiet: Whether failing downloads are only logged.
         _in_progress: The DownloadItems which are currently downloading.
         _done_count: How many files have been read successfully.
         failed_count: How many URLs or files could not be read.
@@ -52,9 +56,11 @@ class BlocklistDownloads(QObject):
     list_downloaded = pyqtSignal(QUrl, object)  # args: URL, the file object
     all_downloads_finished = pyqtSignal(int)  # arg: download count
 
-    def __init__(self, urls: list[QUrl], parent: QObject | None = None) -> None:
+    def __init__(self, urls: list[QUrl], parent: QObject | None = None, *,
+                 quiet: bool = False) -> None:
         super().__init__(parent)
         self._urls = urls
+        self._quiet = quiet
 
         self._in_progress: list[downloads.TempDownload] = []
         self._done_count = 0
@@ -112,7 +118,7 @@ class BlocklistDownloads(QObject):
             else:
                 self._import_local(filename, url)
         else:
-            download = downloads.download_temp(url)
+            download = downloads.download_temp(url, quiet=self._quiet)
             self._in_progress.append(download)
             download.finished.connect(
                 functools.partial(self._on_download_finished, download, url)
@@ -128,9 +134,12 @@ class BlocklistDownloads(QObject):
         try:
             fileobj = open(filename, "rb")  # pylint: disable=consider-using-with
         except OSError as e:
-            message.error(
-                "blockutils: Error while reading {}: {}".format(filename, e.strerror)
-            )
+            text = "blockutils: Error while reading {}: {}".format(
+                filename, e.strerror)
+            if self._quiet:
+                logger.warning(text)
+            else:
+                message.error(text)
             self.failed_count += 1
             return
         download = FakeDownload(fileobj)
