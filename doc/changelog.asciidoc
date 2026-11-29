@@ -146,7 +146,8 @@ Changed
   * The cached filter data of the old engine can't be read. The block lists
     are downloaded again after the first start, or need an `:adblock-update`
     if `content.blocking.adblock.update_interval` is 0.
-- `content.blocking.adblock.lists` now defaults to the lists of uBlock Origin
+- `content.blocking.adblock.lists` now defaults to what uBlock Origin uses by
+  default: Its own lists, Peter Lowe's list and URLhaus
   in addition to EasyList and EasyPrivacy. EasyList leaves it to those to deal
   with sites which detect blocked ads (and even allows their ad scripts), so
   that ads remained on such sites. The `!#if` conditions used in those lists
@@ -156,6 +157,12 @@ Changed
   existing ones are due for an update.
 - Elements are hidden and scriptlets are run inside of frames too, based on
   the rules for the site of the frame.
+- With the new `content.blocking.adblock.regional_lists` setting (on by
+  default), the adblock lists for the languages of your system and of
+  `content.headers.accept_language` are used too, e.g. EasyList Germany for
+  German.
+- Adblock lists in the format of a hosts file are supported, and so are lists
+  consisting of multiple files (`!#include`).
 - An adblock list which can't be downloaded doesn't keep the other lists from
   being updated anymore. Its last downloaded version is used instead, and it's
   tried again with the next automatic update.

@@ -19,6 +19,7 @@ needs_adblock_lib = pytest.mark.skipif(
 
 @needs_adblock_lib
 def test_adblock(quteproc, server):
+    quteproc.set_setting('content.blocking.adblock.regional_lists', 'false')
     quteproc.set_setting(
         'content.blocking.adblock.lists',
         f"['http://localhost:{server.port}/data/blocking/qutebrowser-adblock']"
@@ -46,6 +47,7 @@ def _wait_for_content(quteproc, check):
 
 @pytest.fixture
 def cosmetic_rules(quteproc, server):
+    quteproc.set_setting('content.blocking.adblock.regional_lists', 'false')
     quteproc.set_setting(
         'content.blocking.adblock.lists',
         f"['http://localhost:{server.port}/data/blocking/cosmetic-rules.txt']"
@@ -165,6 +167,7 @@ def test_scriptlets_other_page(quteproc, cosmetic_rules):
 @pytest.fixture
 def trusted_rules(quteproc, server):
     url = f'http://localhost:{server.port}/data/blocking/cosmetic-rules.txt'
+    quteproc.set_setting('content.blocking.adblock.regional_lists', 'false')
     quteproc.set_setting('content.blocking.adblock.trusted_lists', f"['{url}']")
     quteproc.set_setting('content.blocking.adblock.lists', f"['{url}']")
     quteproc.send_cmd(':adblock-update')

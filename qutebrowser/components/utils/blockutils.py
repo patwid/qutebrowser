@@ -85,6 +85,16 @@ class BlocklistDownloads(QObject):
             self._finished = True
             self.all_downloads_finished.emit(self._done_count)
 
+    def add_url(self, url: QUrl) -> None:
+        """Download one more URL, which turned out to be needed.
+
+        This can be called when handling a download which finished, i.e.
+        before all of them are finished.
+        """
+        if not self._started or self._finished:
+            raise ValueError("Downloads are not running")
+        self._download_blocklist_url(url)
+
     def _download_blocklist_url(self, url: QUrl) -> None:
         """Take a blocklist url and queue it for download.
 
@@ -149,7 +159,12 @@ class BlocklistDownloads(QObject):
                 download.fileobj.close()
         else:
             self.failed_count += 1
-        if not self._in_progress and self._finished_registering_downloads:
+        if (
+            not self._in_progress
+            and self._finished_registering_downloads
+            # ... by a local file added via add_url() above
+            and not self._finished
+        ):
             self._finished = True
             self.all_downloads_finished.emit(self._done_count)
 

@@ -371,7 +371,7 @@ def _create_module_info() -> dict[str, ModuleInfo]:
         ('jinja2', []),
         ('pygments', ['__version__']),
         ('yaml', ['__version__']),
-        ('qute_adblock', ['__version__'], "0.2.0"),
+        ('qute_adblock', ['__version__'], "0.3.0"),
     ]
 
     packages += [

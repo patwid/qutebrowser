@@ -157,6 +157,8 @@ def easylist_easyprivacy(easylist_easyprivacy_both):
 
 @pytest.fixture
 def ad_blocker(config_stub, data_tmpdir):
+    # Otherwise it would depend on the system which lists we try to get.
+    config_stub.val.content.blocking.adblock.regional_lists = False
     pytest.importorskip("qute_adblock")
     return braveadblock.BraveAdBlocker(data_dir=pathlib.Path(str(data_tmpdir)))
 
@@ -994,6 +996,190 @@ class TestAutoUpdate:
             ad_blocker.adblock_update(quiet=True)
         assert self._is_blocked(ad_blocker, "first.example")
         assert not self._is_blocked(ad_blocker, "second.example")
+
+
+def _blocked_hosts(ad_blocker, hosts):
+    return {
+        host for host in hosts
+        if ad_blocker._is_blocked(
+            QUrl(f"https://{host}/x.js"), QUrl("https://example.com/"),
+            ResourceType.script)
+    }
+
+
+def test_hosts_file(ad_blocker, config_stub, tmp_path):
+    """A list can be in the format of a hosts file."""
+    path = tmp_path / "hosts.txt"
+    path.write_text(
+        "# Some hosts\n"
+        "127.0.0.1 localhost\n"
+        "127.0.0.1 ads.example\n"
+        "0.0.0.0 tracker.example www.tracker.example # both\n",
+        encoding="utf-8")
+    config_stub.val.content.blocking.enabled = True
+    config_stub.val.content.blocking.adblock.lists = [
+        QUrl.fromLocalFile(str(path)).toString()]
+    ad_blocker.adblock_update()
+
+    hosts = ["ads.example", "sub.ads.example", "tracker.example",
+             "www.tracker.example", "localhost", "example.org"]
+    assert _blocked_hosts(ad_blocker, hosts) == {
+        "ads.example", "sub.ads.example", "tracker.example",
+        "www.tracker.example"}
+
+
+class TestIncludes:
+
+    """Test lists which have other lists as a part of them."""
+
+    HOSTS = ["main", "part", "nested", "firefox", "outside", "absolute"]
+
+    @pytest.fixture
+    def main_list(self, config_stub, tmp_path):
+        directory = tmp_path / "lists"
+        (directory / "parts").mkdir(parents=True)
+        (tmp_path / "outside.txt").write_text(
+            "||outside.example^\n", encoding="utf-8")
+        (directory / "absolute.txt").write_text(
+            "||absolute.example^\n", encoding="utf-8")
+        (directory / "firefox.txt").write_text(
+            "||firefox.example^\n", encoding="utf-8")
+        (directory / "parts" / "nested.txt").write_text(
+            "||nested.example^\n", encoding="utf-8")
+        (directory / "parts" / "part.txt").write_text(
+            "||part.example^\n"
+            "!#include nested.txt\n"
+            # Already part of the list
+            "!#include part.txt\n",
+            encoding="utf-8")
+
+        path = directory / "main.txt"
+        absolute = QUrl.fromLocalFile(str(directory / "absolute.txt"))
+        path.write_text(
+            "||main.example^\n"
+            "!#include parts/part.txt\n"
+            "!#if env_firefox\n"
+            "!#include firefox.txt\n"
+            "!#endif\n"
+            # Like in uBlock Origin, only what's next to the list.
+            "!#include ../outside.txt\n"
+            f"!#include {absolute.toString()}\n"
+            "!#include /absolute.txt\n",
+            encoding="utf-8")
+        config_stub.val.content.blocking.enabled = True
+        config_stub.val.content.blocking.adblock.lists = [
+            QUrl.fromLocalFile(str(path)).toString()]
+        return path
+
+    def _blocked(self, ad_blocker):
+        return _blocked_hosts(
+            ad_blocker, [f"{name}.example" for name in self.HOSTS])
+
+    def test_included(self, ad_blocker, main_list, caplog):
+        with caplog.at_level(logging.INFO):
+            ad_blocker.adblock_update()
+        assert_only_one_success_message(caplog.messages)
+        assert self._blocked(ad_blocker) == {
+            "main.example", "part.example", "nested.example"}
+        # It's a single list to us
+        assert len(list(ad_blocker._lists_dir.iterdir())) == 1
+        assert not ad_blocker._cache_lists_changed()
+
+    def test_include_missing(self, ad_blocker, config_stub, main_list, caplog):
+        """A list we only got a part of is replaced by its last version."""
+        other = main_list.parent / "other.txt"
+        other.write_text("||other.example^\n", encoding="utf-8")
+        config_stub.val.content.blocking.adblock.lists = [
+            QUrl.fromLocalFile(str(path)).toString()
+            for path in [main_list, other]]
+        ad_blocker.adblock_update(quiet=True)
+        nested = main_list.parent / "parts" / "nested.txt"
+        nested.unlink()
+        main_list.write_text(
+            main_list.read_text(encoding="utf-8") + "||new.example^\n",
+            encoding="utf-8")
+
+        with caplog.at_level(logging.ERROR):
+            ad_blocker.adblock_update(quiet=True)
+        assert self._blocked(ad_blocker) == {
+            "main.example", "part.example", "nested.example"}
+        assert not _blocked_hosts(ad_blocker, ["new.example"])
+        assert ad_blocker._cache_lists_changed()
+
+    def test_include_limit(self, ad_blocker, main_list, monkeypatch):
+        monkeypatch.setattr(braveadblock, "_MAX_INCLUDES", 1)
+        ad_blocker.adblock_update(quiet=True)
+        assert self._blocked(ad_blocker) == {"main.example", "part.example"}
+
+
+class TestRegionalLists:
+
+    """Test using the lists for the languages of the user."""
+
+    GERMAN = "https://easylist.to/easylistgermany/easylistgermany.txt"
+
+    @pytest.fixture(autouse=True)
+    def settings(self, ad_blocker, config_stub, monkeypatch):
+        config_stub.val.content.blocking.adblock.lists = [
+            "https://example.com/list.txt"]
+        config_stub.val.content.blocking.adblock.regional_lists = True
+        config_stub.val.content.headers.accept_language = "en-US,en;q=0.9"
+        monkeypatch.setattr(
+            braveadblock.QLocale, "uiLanguages", lambda _self: ["en-US"])
+
+    def _urls(self, ad_blocker):
+        return [url.toString() for url in ad_blocker._list_urls()]
+
+    def test_english_only(self, ad_blocker):
+        assert self._urls(ad_blocker) == ["https://example.com/list.txt"]
+
+    @pytest.mark.parametrize("accepted", [
+        "de", "de-CH,de;q=0.9,en;q=0.8", "en, DE_ch ;q=0.5", "rm"])
+    def test_accepted_language(self, ad_blocker, config_stub, accepted):
+        config_stub.val.content.headers.accept_language = accepted
+        assert self._urls(ad_blocker) == [
+            "https://example.com/list.txt", self.GERMAN]
+
+    def test_system_language(self, ad_blocker, config_stub, monkeypatch):
+        config_stub.val.content.headers.accept_language = None
+        monkeypatch.setattr(
+            braveadblock.QLocale, "uiLanguages",
+            lambda _self: ["de-CH", "de", "pl-PL"])
+        urls = self._urls(ad_blocker)
+        assert urls[0] == "https://example.com/list.txt"
+        assert self.GERMAN in urls
+        # A language with more than one list
+        assert len([url for url in urls if "polish" in url or "cert.pl" in url]) == 2
+
+    def test_no_duplicates(self, ad_blocker, config_stub):
+        config_stub.val.content.headers.accept_language = "de,lb"
+        config_stub.val.content.blocking.adblock.lists = [self.GERMAN]
+        urls = self._urls(ad_blocker)
+        assert urls.count(self.GERMAN) == 1
+
+    def test_disabled(self, ad_blocker, config_stub):
+        config_stub.val.content.headers.accept_language = "de"
+        config_stub.val.content.blocking.adblock.regional_lists = False
+        assert self._urls(ad_blocker) == ["https://example.com/list.txt"]
+
+    def test_no_lists(self, ad_blocker, config_stub):
+        """Without any lists, adblocking is off."""
+        config_stub.val.content.headers.accept_language = "de"
+        config_stub.val.content.blocking.adblock.lists = None
+        assert not self._urls(ad_blocker)
+
+    def test_language_changed(self, ad_blocker, config_stub):
+        """Reading another language is a reason to get the lists again."""
+        before = ad_blocker._configured_lists()
+        config_stub.val.content.headers.accept_language = "de"
+        after = ad_blocker._configured_lists()
+        assert after["lists"] == [*before["lists"], self.GERMAN]
+
+    def test_table(self):
+        for codes, url in braveadblock._REGIONAL_LISTS:
+            assert codes.split()
+            assert QUrl(url).isValid()
+            assert QUrl(url).scheme() == "https"
 
 
 def test_denyallow(ad_blocker, config_stub, tmp_path):

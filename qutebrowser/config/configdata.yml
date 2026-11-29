@@ -653,21 +653,26 @@ content.blocking.adblock.lists:
     - "https://ublockorigin.github.io/uAssetsCDN/filters/unbreak.min.txt"
     - "https://easylist.to/easylist/easylist.txt"
     - "https://easylist.to/easylist/easyprivacy.txt"
+    - "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=1&mimetype=plaintext"
+    - "https://malware-filter.gitlab.io/urlhaus-filter/urlhaus-filter-vivaldi-online.txt"
   type:
     name: List
     valtype: Url
     none_ok: true
   desc: |
-    List of URLs to ABP-style adblocking rulesets.
+    List of URLs to ABP-style adblocking rulesets. Lists in the format of a hosts
+    file work as well.
 
     Ads are blocked using Brave's Rust library, which requires the `qute_adblock`
     Python package (part of qutebrowser's sources) to be installed.
 
-    The default are the lists of uBlock Origin, EasyList and EasyPrivacy, like in
-    uBlock Origin. EasyList alone leaves many ads in place, as it relies on
-    uBlock Origin's lists for sites which detect blocked ads. For sites in other
-    languages than English, consider adding the list for that language (e.g.
-    https://easylist.to/easylistgermany/easylistgermany.txt).
+    The default is what uBlock Origin uses by default: Its own lists, EasyList,
+    EasyPrivacy, Peter Lowe's list of ad servers and a list of sites spreading
+    malware (URLhaus). EasyList alone leaves many ads in place, as it relies on
+    uBlock Origin's lists for sites which detect blocked ads.
+
+    For sites in other languages than English, see
+    `content.blocking.adblock.regional_lists`.
 
     After changing this setting, the lists are downloaded with the next automatic
     update (see `content.blocking.adblock.update_interval`), which happens at the
@@ -678,6 +683,23 @@ content.blocking.adblock.lists:
     `subscribe.adblockplus.org` links aren't handled by qutebrowser, you will instead
     need to find the link to the raw `.txt` file (e.g. by extracting it from the
     `location` parameter of the subscribe URL and URL-decoding it).
+
+content.blocking.adblock.regional_lists:
+  default: true
+  type: Bool
+  desc: >-
+    Use the adblock lists for your languages in addition to
+    `content.blocking.adblock.lists`.
+
+    Sites in other languages than English are mostly covered by lists of their
+    own, such as EasyList Germany for sites in German. With this setting, the
+    lists uBlock Origin would pick for the languages of your system and the
+    ones in `content.headers.accept_language` are used as well. If you read
+    sites in a language which isn't among those, add its list to
+    `content.blocking.adblock.lists` instead.
+
+    Like for `content.blocking.adblock.lists`, a change takes effect with the
+    next update of the lists.
 
 content.blocking.adblock.hide_elements:
   default: true

@@ -10,6 +10,7 @@
 mod denyallow;
 mod directives;
 mod escapes;
+mod hosts;
 mod popups;
 
 use std::collections::HashSet;
@@ -57,7 +58,8 @@ impl FilterSet {
 
     /// Add the text of a filter list. Rules which can't be parsed are ignored.
     /// `!#if` directives are evaluated the way uBlock Origin on Chromium would.
-    /// Rules using `denyallow` or `popup` are turned into what the engine knows.
+    /// Rules using `denyallow` or `popup` and lines of a hosts file are turned
+    /// into what the engine knows.
     ///
     /// The rules of a `trusted` list can use resources passed to
     /// `Engine.use_resources` with a non-zero `permission`.
@@ -68,6 +70,7 @@ impl FilterSet {
             options.permissions = TRUSTED;
         }
         let text = directives::apply(&text);
+        let text = hosts::convert(&text);
         let text = denyallow::expand(&text);
         let popups = popups::extract(&text);
         if !popups.is_empty() {
@@ -284,6 +287,20 @@ impl Engine {
     }
 }
 
+/// Get the paths of the lists a filter list wants to be part of it.
+///
+/// Those are given with `!#include` directives, relative to where the list
+/// itself is from. Ones inside of an `!#if` which isn't for us are left out.
+#[pyfunction]
+fn includes(text: &str) -> Vec<String> {
+    directives::apply(text)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("!#include "))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .map(str::to_owned)
+        .collect()
+}
+
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -291,6 +308,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "DeserializationError",
         module.py().get_type::<DeserializationError>(),
     )?;
+    module.add_function(wrap_pyfunction!(includes, module)?)?;
     module.add_class::<FilterSet>()?;
     module.add_class::<Engine>()?;
     module.add_class::<BlockerResult>()?;

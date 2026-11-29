@@ -134,7 +134,8 @@
 |<<confirm_quit,confirm_quit>>|Require a confirmation before quitting the application.
 |<<content.autoplay,content.autoplay>>|Automatically start playing `<video>` elements.
 |<<content.blocking.adblock.hide_elements,content.blocking.adblock.hide_elements>>|Hide page elements matched by the lists in `content.blocking.adblock.lists`.
-|<<content.blocking.adblock.lists,content.blocking.adblock.lists>>|List of URLs to ABP-style adblocking rulesets.
+|<<content.blocking.adblock.lists,content.blocking.adblock.lists>>|List of URLs to ABP-style adblocking rulesets. Lists in the format of a hosts
+|<<content.blocking.adblock.regional_lists,content.blocking.adblock.regional_lists>>|Use the adblock lists for your languages in addition to `content.blocking.adblock.lists`.
 |<<content.blocking.adblock.scriptlets,content.blocking.adblock.scriptlets>>|Run the scriptlets requested by the lists in `content.blocking.adblock.lists`.
 |<<content.blocking.adblock.trusted_lists,content.blocking.adblock.trusted_lists>>|The lists in `content.blocking.adblock.lists` which may use every scriptlet.
 |<<content.blocking.adblock.update_interval,content.blocking.adblock.update_interval>>|After how many days the lists in `content.blocking.adblock.lists` are downloaded again in the background.
@@ -1811,16 +1812,19 @@ Default: +pass:[true]+
 
 [[content.blocking.adblock.lists]]
 === content.blocking.adblock.lists
-List of URLs to ABP-style adblocking rulesets.
+List of URLs to ABP-style adblocking rulesets. Lists in the format of a hosts
+file work as well.
 
 Ads are blocked using Brave's Rust library, which requires the `qute_adblock`
 Python package (part of qutebrowser's sources) to be installed.
 
-The default are the lists of uBlock Origin, EasyList and EasyPrivacy, like in
-uBlock Origin. EasyList alone leaves many ads in place, as it relies on
-uBlock Origin's lists for sites which detect blocked ads. For sites in other
-languages than English, consider adding the list for that language (e.g.
-https://easylist.to/easylistgermany/easylistgermany.txt).
+The default is what uBlock Origin uses by default: Its own lists, EasyList,
+EasyPrivacy, Peter Lowe's list of ad servers and a list of sites spreading
+malware (URLhaus). EasyList alone leaves many ads in place, as it relies on
+uBlock Origin's lists for sites which detect blocked ads.
+
+For sites in other languages than English, see
+`content.blocking.adblock.regional_lists`.
 
 After changing this setting, the lists are downloaded with the next automatic
 update (see `content.blocking.adblock.update_interval`), which happens at the
@@ -1844,6 +1848,18 @@ Default:
 - +pass:[https://ublockorigin.github.io/uAssetsCDN/filters/unbreak.min.txt]+
 - +pass:[https://easylist.to/easylist/easylist.txt]+
 - +pass:[https://easylist.to/easylist/easyprivacy.txt]+
+- +pass:[https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&amp;showintro=1&amp;mimetype=plaintext]+
+- +pass:[https://malware-filter.gitlab.io/urlhaus-filter/urlhaus-filter-vivaldi-online.txt]+
+
+[[content.blocking.adblock.regional_lists]]
+=== content.blocking.adblock.regional_lists
+Use the adblock lists for your languages in addition to `content.blocking.adblock.lists`.
+Sites in other languages than English are mostly covered by lists of their own, such as EasyList Germany for sites in German. With this setting, the lists uBlock Origin would pick for the languages of your system and the ones in `content.headers.accept_language` are used as well. If you read sites in a language which isn't among those, add its list to `content.blocking.adblock.lists` instead.
+Like for `content.blocking.adblock.lists`, a change takes effect with the next update of the lists.
+
+Type: <<types,Bool>>
+
+Default: +pass:[true]+
 
 [[content.blocking.adblock.scriptlets]]
 === content.blocking.adblock.scriptlets
