@@ -18,6 +18,7 @@ from qutebrowser.qt.network import QAuthenticator
 from qutebrowser.qt.webenginecore import QWebEnginePage, QWebEngineScript, QWebEngineHistory
 
 from qutebrowser.config import config
+from qutebrowser.components import braveadblock
 from qutebrowser.browser import browsertab, eventfilter, shared, webelem
 from qutebrowser.browser.webengine import (webview, webengineelem,
                                            webenginesettings, certificateerror,
@@ -1360,8 +1361,31 @@ class WebEngineTab(browsertab.AbstractTab):
             message.error(str(e))
 
     @pyqtSlot(usertypes.NavigationRequest)
+    def _is_blocked_popup(self, url):
+        """Check whether the adblocker wants this tab gone before it loads."""
+        opener_url = self.data.opener_url
+        blocker = braveadblock.ad_blocker
+        return (
+            opener_url is not None
+            and blocker is not None
+            and blocker.is_popup_blocked(url, opener_url)
+        )
+
     def _on_navigation_request(self, navigation):
         super()._on_navigation_request(navigation)
+
+        if (navigation.is_main_frame and navigation.accepted and
+                self._is_blocked_popup(navigation.url)):
+            # A tab opened by a page (rather than by us), for something the
+            # adblock lists consider an ad. This is checked for everything
+            # the tab is sent to until it loaded something.
+            message.info(
+                "Popup blocked: " +
+                utils.elide(navigation.url.toDisplayString(), 80))
+            navigation.accepted = False
+            # Not from inside of what Qt calls to ask about the navigation.
+            QTimer.singleShot(0, self.window_close_requested)
+            return
 
         if navigation.is_main_frame and navigation.accepted:
             self._scripts.update_scriptlets(navigation.url)

@@ -9,6 +9,7 @@
 
 mod directives;
 mod escapes;
+mod popups;
 
 use std::collections::HashSet;
 
@@ -38,6 +39,8 @@ const TRUSTED: PermissionMask = PermissionMask::from_bits(1);
 #[pyclass(unsendable)]
 struct FilterSet {
     inner: AdblockFilterSet,
+    /// The rules about popups, see `popups`.
+    popups: AdblockFilterSet,
 }
 
 #[pymethods]
@@ -47,6 +50,7 @@ impl FilterSet {
     fn new(debug: bool) -> Self {
         Self {
             inner: AdblockFilterSet::new(debug),
+            popups: AdblockFilterSet::new(debug),
         }
     }
 
@@ -62,6 +66,10 @@ impl FilterSet {
             options.permissions = TRUSTED;
         }
         let text = directives::apply(&text);
+        let popups = popups::extract(&text);
+        if !popups.is_empty() {
+            self.popups.add_filter_list(popups, options);
+        }
         self.inner
             .add_filter_list(escapes::protect(&text).into_owned(), options);
     }
@@ -102,7 +110,14 @@ struct UrlSpecificResources {
 #[pyclass(unsendable)]
 struct Engine {
     inner: AdblockEngine,
+    /// What to ask about popups, see `popups`.
+    popups: AdblockEngine,
 }
+
+/// What serialized data starts with, followed by the length of the data of
+/// the main engine (8 bytes, little endian), that data, and the data of the
+/// engine for popups.
+const SERIALIZED_MAGIC: &[u8] = b"qute-adblock-2\n";
 
 /// What to show for a matching rule when the engine doesn't know its text.
 const UNKNOWN_RULE: &str = "<unknown>";
@@ -136,7 +151,18 @@ impl Engine {
     fn new(filter_set: &FilterSet) -> Self {
         Self {
             inner: AdblockEngine::new_with_filter_set(filter_set.inner.clone()),
+            popups: AdblockEngine::new_with_filter_set(filter_set.popups.clone()),
         }
+    }
+
+    /// Check whether the page at `opener_url` may open `url` in a new tab or
+    /// window, according to the `$popup` rules.
+    ///
+    /// Raises ValueError if `url` can't be parsed.
+    fn is_popup_blocked(&self, url: &str, opener_url: &str) -> PyResult<bool> {
+        let request = Request::new(url, opener_url, "document", "")
+            .map_err(|err| PyValueError::new_err(err.to_string()))?;
+        Ok(self.popups.check_network_request(&request).should_block())
     }
 
     /// Check a request for `url` made by the page at `source_url`.
@@ -218,17 +244,40 @@ impl Engine {
 
     /// Get the filters as bytes, to load them faster the next time.
     fn serialize<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
-        PyBytes::new(py, &self.inner.serialize())
+        let inner = self.inner.serialize();
+        let popups = self.popups.serialize();
+        let mut data = Vec::with_capacity(SERIALIZED_MAGIC.len() + 8 + inner.len() + popups.len());
+        data.extend_from_slice(SERIALIZED_MAGIC);
+        data.extend_from_slice(&(inner.len() as u64).to_le_bytes());
+        data.extend_from_slice(&inner);
+        data.extend_from_slice(&popups);
+        PyBytes::new(py, &data)
     }
 
     /// Replace the filters by what `serialize` returned earlier.
     ///
     /// Raises DeserializationError if the data is corrupt, or from another
-    /// version of the engine.
+    /// version of the engine. The filters are left as they were then.
     fn deserialize(&mut self, data: &[u8]) -> PyResult<()> {
+        let invalid = || DeserializationError::new_err("unknown format");
+        let rest = data.strip_prefix(SERIALIZED_MAGIC).ok_or_else(invalid)?;
+        let (len, rest) = rest.split_first_chunk::<8>().ok_or_else(invalid)?;
+        let len = usize::try_from(u64::from_le_bytes(*len)).map_err(|_| invalid())?;
+        if len > rest.len() {
+            return Err(invalid());
+        }
+        let (inner, popups) = rest.split_at(len);
+
+        // Into a new engine first, so that we don't end up with half of it.
+        let mut new_popups = AdblockEngine::default();
+        new_popups
+            .deserialize(popups)
+            .map_err(|err| DeserializationError::new_err(err.to_string()))?;
         self.inner
-            .deserialize(data)
-            .map_err(|err| DeserializationError::new_err(err.to_string()))
+            .deserialize(inner)
+            .map_err(|err| DeserializationError::new_err(err.to_string()))?;
+        self.popups = new_popups;
+        Ok(())
     }
 }
 

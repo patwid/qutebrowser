@@ -120,6 +120,8 @@ class WebEngineView(QWebEngineView):
             raise ValueError("Invalid wintype {}".format(debug_type))
 
         tab = shared.get_tab(self._win_id, target)
+        # For the adblocker, which has rules about what pages may open.
+        tab.data.opener_url = self.url()
         return tab._widget  # pylint: disable=protected-access
 
     def page(self) -> "WebEnginePage":

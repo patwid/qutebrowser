@@ -133,6 +133,10 @@ Changed
     As QtWebEngine doesn't allow to change responses, this is done from
     inside the page, where the `sandbox`, `frame-ancestors` and `report-uri`
     directives have no effect.
+  * `$popup` rules close tabs and windows opened by a page (e.g. when
+    clicking anywhere on it) for something the lists consider an ad, with a
+    "Popup blocked" message. Tabs you open yourself (e.g. via hints) are not
+    affected.
   * Requests not coming from a web page (e.g. those of a local file) are
     subject to blocking too.
   * The cached filter data of the old engine can't be read. The block lists

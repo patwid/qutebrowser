@@ -306,6 +306,29 @@ class BraveAdBlocker:
             return None
         return self._engine.url_cosmetic_resources(urlstr).injected_script or None
 
+    def is_popup_blocked(self, url: QUrl, opener_url: QUrl) -> bool:
+        """Check whether a page may open the given URL in a new tab or window.
+
+        This is what $popup rules are about, e.g. for pages opening an ad
+        when clicking anywhere.
+
+        Args:
+            url: The URL which is about to be loaded in the new tab.
+            opener_url: The URL of the page which opened the tab.
+        """
+        if (
+            not url.isValid()
+            or not opener_url.isValid()
+            or not config.get("content.blocking.enabled", url=opener_url)
+            or blockutils.is_whitelisted_url(url)
+        ):
+            return False
+        try:
+            return self._engine.is_popup_blocked(
+                url.toString(), opener_url.toString())
+        except ValueError:
+            return False
+
     def csp(self, url: QUrl, *, frame: bool = False) -> str | None:
         """Get what $csp rules add to the Content-Security-Policy of a page.
 
