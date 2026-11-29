@@ -107,8 +107,9 @@ https://github.com/uBlockOrigin/uAssets[uBlock Origin's own lists], which are
 part of the default lists. Rules replacing a request by a harmless
 resource (`$redirect`, e.g. a script providing the API of an ad network
 without showing ads) are supported as well, and so are rules adding to the
-Content-Security-Policy of a page (`$csp`). Other rules changing the response
-(`$replace`, HTML filtering) and rules about popups (`$popup`) are ignored.
+Content-Security-Policy of a page (`$csp`) and rules closing tabs opened by a
+page for an ad (`$popup`). Other rules changing the response (`$replace`,
+HTML filtering) are ignored.
 
 How can I get No-Script-like behavior?::
     To disable JavaScript by default:

@@ -103,6 +103,9 @@ class TabData:
         netrc_used: Whether netrc authentication was performed.
         input_mode: current input mode for the tab.
         splitter: InspectorSplitter used to show inspector inside the tab.
+        opener_url: The URL of the page which opened this tab (e.g. via
+                    window.open() or a link with a target), until the tab
+                    finished loading something.
     """
 
     keep_icon: bool = False
@@ -114,6 +117,7 @@ class TabData:
     input_mode: usertypes.KeyMode = usertypes.KeyMode.normal
     last_navigation: usertypes.NavigationRequest | None = None
     splitter: miscwidgets.InspectorSplitter | None = None
+    opener_url: QUrl | None = None
 
     def should_show_icon(self) -> bool:
         return (config.val.tabs.favicons.show == 'always' or
@@ -1062,6 +1066,7 @@ class AbstractTab(QWidget):
             return
 
         self.load_finished.emit(ok)
+        self.data.opener_url = None
 
         if not self.title():
             self.title_changed.emit(self.url().toDisplayString())

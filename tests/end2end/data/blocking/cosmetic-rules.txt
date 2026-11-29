@@ -39,3 +39,5 @@ $removeparam=qute_tracking
 127.0.0.1##+js(set-constant, quteFrameAdsBlocked, false)
 ! For csp.html
 /data/blocking/csp.html$csp=script-src 'self'
+! For popup.html
+/data/blocking/popup-ad.html$popup

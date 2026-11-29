@@ -236,6 +236,49 @@ def test_csp_frame_disabled(quteproc, cosmetic_rules):
     assert 'frame inline script: ran' in quteproc.get_content()
 
 
+def _tab_count(quteproc):
+    return len(quteproc.get_session()['windows'][0]['tabs'])
+
+
+@pytest.fixture
+def popup_page(quteproc, cosmetic_rules):
+    quteproc.open_path('data/blocking/popup.html')
+    quteproc.send_cmd(':tab-only')
+    assert _tab_count(quteproc) == 1
+
+
+@needs_adblock_lib
+@pytest.mark.parametrize('elem', ['ad', 'script'])
+def test_popup(quteproc, popup_page, elem):
+    """$popup rules close what a page opens in a new tab."""
+    quteproc.send_cmd(f':click-element id {elem}')
+    quteproc.wait_for(message='Popup blocked: *', category='message')
+    assert _tab_count(quteproc) == 1
+
+
+@needs_adblock_lib
+def test_popup_other_url(quteproc, popup_page):
+    quteproc.send_cmd(':click-element id content')
+    quteproc.wait_for_load_finished('data/hello.txt')
+    assert _tab_count(quteproc) == 2
+
+
+@needs_adblock_lib
+def test_popup_same_tab(quteproc, popup_page):
+    """Those rules aren't about what a page opens in its own tab."""
+    quteproc.send_cmd(':click-element id same-tab')
+    quteproc.wait_for_load_finished('data/blocking/popup-ad.html')
+    assert _tab_count(quteproc) == 1
+
+
+@needs_adblock_lib
+def test_popup_disabled(quteproc, popup_page):
+    quteproc.set_setting('content.blocking.enabled', 'false')
+    quteproc.send_cmd(':click-element id ad')
+    quteproc.wait_for_load_finished('data/blocking/popup-ad.html')
+    assert _tab_count(quteproc) == 2
+
+
 @needs_adblock_lib
 def test_redirect(quteproc, cosmetic_rules):
     """$redirect rules replace requests, unnoticed by the page."""

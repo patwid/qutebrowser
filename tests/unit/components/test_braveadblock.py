@@ -436,6 +436,10 @@ class TestFilterRequest:
         ||gpt.example/page$document,redirect=noop.html
         ||gpt.example/unknown.js$script,redirect=no-such-resource.js
         ||csp.example^$csp=worker-src 'none'
+        ||popads.example^$popup
+        ||partner.example^$popup,domain=shop.example
+        ||tracker.example/out^$popup,third-party
+        @@||popads.example/allowed^$popup
         ||csp.example/strict/$csp=script-src 'self'
         @@||csp.example/allowed/$csp
     """
@@ -588,6 +592,73 @@ class TestFilterRequest:
                 "first_party_url", "https://example.com/"))
         ad_blocker.filter_request(request)
         assert request.is_blocked
+
+    @pytest.mark.parametrize("url, opener, blocked", [
+        ("https://popads.example/ad", "https://example.com/", True),
+        ("https://sub.popads.example/ad", "https://example.com/", True),
+        ("https://popads.example/allowed", "https://example.com/", False),
+        ("https://partner.example/", "https://shop.example/cart", True),
+        ("https://partner.example/", "https://example.com/", False),
+        ("https://tracker.example/out", "https://example.com/", True),
+        ("https://tracker.example/out", "https://tracker.example/", False),
+        # Rules about requests are not about popups
+        ("https://ads.example/", "https://example.com/", False),
+        ("https://example.org/", "https://example.com/", False),
+        ("https://popads.example/ad", "", False),
+        ("", "https://example.com/", False),
+    ])
+    def test_popup(self, ad_blocker, url, opener, blocked):
+        assert ad_blocker.is_popup_blocked(QUrl(url), QUrl(opener)) == blocked
+
+    def test_popup_rules_not_for_requests(self, ad_blocker):
+        """A $popup rule doesn't block what a page requests."""
+        request = FakeRequest("https://popads.example/ad.js",
+                              resource_type=ResourceType.script)
+        ad_blocker.filter_request(request)
+        assert not request.is_blocked
+
+    def test_popup_disabled(self, ad_blocker, config_stub):
+        url = QUrl("https://popads.example/ad")
+        opener = QUrl("https://example.com/")
+        config_stub.val.content.blocking.whitelist = ["*://popads.example/*"]
+        assert not ad_blocker.is_popup_blocked(url, opener)
+
+        config_stub.val.content.blocking.whitelist = None
+        config_stub.set_str("content.blocking.enabled", "false",
+                            pattern=urlmatch.UrlPattern("*://example.com/*"))
+        assert not ad_blocker.is_popup_blocked(url, opener)
+        assert ad_blocker.is_popup_blocked(url, QUrl("https://example.org/"))
+
+    @pytest.mark.parametrize("keep", [5, 20, 40, 0.5, 0.99])
+    def test_truncated_cache(self, ad_blocker, data_tmpdir, config_stub,
+                             message_mock, caplog, keep):
+        """A cache we only have a part of is not used at all."""
+        config_stub.val.content.blocking.adblock.update_interval = 0
+        data = ad_blocker._cache_path.read_bytes()
+        size = int(len(data) * keep) if keep < 1 else keep
+        ad_blocker._cache_path.write_bytes(data[:size])
+
+        new_blocker = braveadblock.BraveAdBlocker(
+            data_dir=pathlib.Path(str(data_tmpdir)))
+        with caplog.at_level(logging.ERROR):
+            new_blocker.read_cache()
+        msg = message_mock.getmsg(usertypes.MessageLevel.error)
+        assert msg.text.startswith("Reading adblock filter data failed")
+        assert not new_blocker._is_blocked(
+            QUrl("https://ads.example/ad.js"), QUrl("https://example.com/"),
+            ResourceType.script)
+        assert not new_blocker.is_popup_blocked(
+            QUrl("https://popads.example/ad"), QUrl("https://example.com/"))
+
+    def test_popup_from_cache(self, ad_blocker, data_tmpdir):
+        new_blocker = braveadblock.BraveAdBlocker(
+            data_dir=pathlib.Path(str(data_tmpdir)))
+        new_blocker.read_cache()
+        assert new_blocker.is_popup_blocked(
+            QUrl("https://popads.example/ad"), QUrl("https://example.com/"))
+        assert new_blocker._is_blocked(
+            QUrl("https://ads.example/ad.js"), QUrl("https://example.com/"),
+            ResourceType.script)
 
     @pytest.mark.parametrize("frame", [True, False])
     def test_csp(self, ad_blocker, frame):
