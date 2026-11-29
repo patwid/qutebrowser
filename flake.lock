@@ -18,7 +18,24 @@
     },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "ublock-origin": "ublock-origin"
+      }
+    },
+    "ublock-origin": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795882904,
+        "narHash": "sha256-342w/PGomaX2c6dJhWVBKJskKwdJxo7Zcq+oRLeK4/g=",
+        "owner": "gorhill",
+        "repo": "uBlock",
+        "rev": "f8827a4e1e1d8663680582847f5c4808bc6d3a45",
+        "type": "github"
+      },
+      "original": {
+        "owner": "gorhill",
+        "repo": "uBlock",
+        "type": "github"
       }
     }
   },

@@ -3,8 +3,21 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
+  # The scriptlets and redirect resources which rules of adblock lists can
+  # use are taken from uBlock Origin. The lists start to use new ones soon
+  # after uBlock Origin got them, so this should be updated every now and
+  # then, with "nix flake update ublock-origin".
+  inputs.ublock-origin = {
+    url = "github:gorhill/uBlock";
+    flake = false;
+  };
+
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      ublock-origin,
+    }:
     let
       systems = [
         "x86_64-linux"
@@ -12,19 +25,8 @@
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      # The scriptlets which rules of adblock lists can run on pages are taken
-      # from uBlock Origin.
-      ublockOrigin =
-        pkgs:
-        pkgs.fetchFromGitHub {
-          owner = "gorhill";
-          repo = "uBlock";
-          tag = "1.77.4";
-          hash = "sha256-Hwb8zOJGt6E0P+8K9X0sV10zmPnESEMoarUwc1HVRvk=";
-        };
-
       # Our own Python bindings for Brave's adblock engine, bundled with the
-      # scriptlets above.
+      # scriptlets of uBlock Origin.
       quteAdblock =
         ps:
         let
@@ -47,7 +49,7 @@
           ];
 
           preBuild = ''
-            node scriptlets.mjs ${ublockOrigin pkgs} > python/qute_adblock/scriptlets.json
+            node scriptlets.mjs ${ublock-origin} > python/qute_adblock/scriptlets.json
           '';
 
           # The Rust tests, what uses the bindings is tested with qutebrowser.

@@ -996,6 +996,32 @@ class TestAutoUpdate:
         assert not self._is_blocked(ad_blocker, "second.example")
 
 
+def test_denyallow(ad_blocker, config_stub, tmp_path):
+    """A site can be kept from loading things from anywhere but some hosts."""
+    path = tmp_path / "rules.txt"
+    path.write_text(
+        "*$script,3p,denyallow=cdn.example|captcha.example,domain=site.example\n",
+        encoding="utf-8")
+    config_stub.val.content.blocking.enabled = True
+    config_stub.val.content.blocking.adblock.lists = [
+        QUrl.fromLocalFile(str(path)).toString()]
+    ad_blocker.adblock_update()
+
+    def is_blocked(url, first_party, resource_type=ResourceType.script):
+        return ad_blocker._is_blocked(
+            QUrl(url), QUrl(first_party), resource_type)
+
+    site = "https://site.example/page"
+    assert is_blocked("https://evil.example/x.js", site)
+    assert not is_blocked("https://cdn.example/lib.js", site)
+    assert not is_blocked("https://www.captcha.example/api.js", site)
+    # Neither from elsewhere, nor a script, nor on that site
+    assert not is_blocked("https://site.example/own.js", site)
+    assert not is_blocked(
+        "https://evil.example/x.png", site, ResourceType.image)
+    assert not is_blocked("https://evil.example/x.js", "https://other.example/")
+
+
 def test_if_directives(ad_blocker, config_stub, tmp_path):
     """Rules for other browsers than ours are left out."""
     path = tmp_path / "rules.txt"

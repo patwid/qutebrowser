@@ -77,6 +77,18 @@ def test_cosmetic_filtering(quteproc, cosmetic_rules):
 
 
 @needs_adblock_lib
+def test_cosmetic_filtering_stylesheet_dropped(quteproc, cosmetic_rules):
+    """A page getting rid of our stylesheet only helps it for a moment."""
+    quteproc.open_path('data/blocking/cosmetic.html')
+    _wait_for_content(quteproc, lambda text: 'hidden:' not in text)
+
+    quteproc.send_cmd(
+        ':jseval --quiet --world main document.adoptedStyleSheets = []')
+    _wait_for_content(quteproc, lambda text: 'hidden:' in text)
+    _wait_for_content(quteproc, lambda text: 'hidden:' not in text)
+
+
+@needs_adblock_lib
 def test_procedural_filtering(quteproc, cosmetic_rules):
     """Rules which need more than CSS are applied too."""
     quteproc.open_path('data/blocking/cosmetic.html')
